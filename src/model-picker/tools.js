@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
+const grokHost = require("../grok-host");
 
 // Ids reach a cmd.exe command line for .cmd tools, so only plain characters are accepted. An id
 // starts with a letter or digit, so a command such as /model is never taken for one.
@@ -404,8 +405,11 @@ function codexUsed(threadId, env, home) {
   return null;
 }
 
-// Grok Build: ~/.grok/sessions/<folder>/<session>/summary.json.
+// Grok Build 2.0: agent-host/sessions/<session>/grok-session-effort; 1.x:
+// ~/.grok/sessions/<folder>/<session>/summary.json.
 function grokUsed(sessionId, home) {
+  const hosted = grokHost.hostSessionDir(path.join(home, ".grok"), sessionId);
+  if (hosted) return grokHost.readHostModel(hosted);
   const root = path.join(home, ".grok", "sessions");
   for (const dir of fs.readdirSync(root)) {
     const file = path.join(root, dir, sessionId, "summary.json");

@@ -770,6 +770,48 @@ test("Cursor Agent: a chat with no timed step is one turn from start to last upd
   assert.deepEqual([...opened].sort(), ["long", "short"]);
 });
 
+// Grok Build 2.0: agent-host/sessions/<id>/meta.json and session.sqlite, whose cursorDiskKV rows
+// "agentKv:blob:<sha256>" are the same agent.v1 blobs.
+const KV_SCHEMA = "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB); "
+  + "CREATE TABLE IF NOT EXISTS cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);";
+
+function grokHosted(root, id, meta, blobs) {
+  const dir = path.join(root, "agent-host", "sessions", id);
+  write(path.join(dir, "meta.json"), JSON.stringify({ schemaVersion: 1, sessionId: id, origin: "host-native", isArchived: false,
+    latestRootBlobIdHex: "00", ...meta }));
+  sqlite(path.join(dir, "session.sqlite"), KV_SCHEMA, (db) => {
+    db.prepare("INSERT INTO ItemTable (key, value) VALUES ('agentHost:owningClientInstanceId', '\"grok-tui\"')").run();
+    const add = db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)");
+    add.run("agentHostDaemon:requestedModel:x", msg([1, "not a blob"]));
+    for (const b of blobs) add.run(`agentKv:blob:${crypto.createHash("sha256").update(b).digest("hex")}`, b);
+  });
+  return path.join(dir, "session.sqlite");
+}
+
+test("Grok Build 2.0: file changes and turns from the agent host's session store; its copy of an imported 1.x session wins", async (t) => {
+  const dir = tmpdir(t);
+  const f = (n) => `D:\\work\\g2\\${n}`;
+  grokHosted(dir, "g2", { createdAtMs: T0 - 1000, updatedAtMs: T0 + 9500, title: "Grok two", workspacePaths: ["D:\\work\\g2"] }, [
+    cursorJson({ role: "system", content: "system prompt" }),
+    cursorUser("make the files", T0),
+    cursorStep(12, cursorCall(f("a.txt"), editDone(f("a.txt"))), T0 + 1000),
+    cursorStep(12, cursorCall(f("b.txt"), editDone(f("b.txt"), [[6, "before"]])), T0 + 2000),
+    cursorStep(12, cursorCall(f("running.txt"))),
+    msg([1, msg([1, "done"], [2, T0 + 9000])]),
+  ]);
+  grokHosted(dir, "archived", { createdAtMs: T0, updatedAtMs: T0 + 1, isArchived: true, workspacePaths: ["D:\\w"] },
+    [cursorStep(12, cursorCall("D:\\w\\x.txt", editDone("D:\\w\\x.txt")), T0 + 1)]);
+  // The same session as Grok 1.x left it, before 2.0 imported it.
+  const old = path.join(dir, "sessions", encodeURIComponent("D:\\work\\g2"), "g2");
+  write(path.join(old, "summary.json"), JSON.stringify({ info: { id: "g2", cwd: "D:\\work\\g2" }, generated_title: "Old title" }));
+  const res = await scanner(dir, { grokDir: () => dir, platform: "win32" }).scan();
+  assert.deepEqual(res.sessions.map((s) => s.key), ["grok:g2"]);
+  const s = byKey(res, "grok:g2");
+  assert.deepEqual({ ...s, files: undefined }, { key: "grok:g2", tool: "grok", label: "Grok Build", id: "g2", name: "Grok two",
+    cwd: "D:\\work\\g2", started: T0 - 1000, last_active: T0 + 9500, files: undefined });
+  assert.deepEqual(s.files.map((x) => [x.kind, x.path, x.at]), [["edited", f("b.txt"), T0 + 2000], ["created", f("a.txt"), T0 + 1000]]);
+});
+
 test("only: other chats' and conversations' databases are not opened", async (t) => {
   const dir = tmpdir(t);
   const opened = [];

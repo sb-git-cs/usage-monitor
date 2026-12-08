@@ -440,6 +440,13 @@ test("what a turn used is read from each tool's own record of the session", (t) 
   assert.deepEqual(usedBy("codex", { sessionId: "t-big", home, env: {} }), { model: "gpt-6-astra", effort: "xhigh" });
   write(".grok/sessions/C%3A%5Cwork/g-1/summary.json", JSON.stringify({ current_model_id: "grok-4.7", reasoning_effort: "xhigh" }));
   assert.deepEqual(usedBy("grok", { sessionId: "g-1", home }), { model: "grok-4.7", effort: "xhigh" });
+  // Grok Build 2.0 keeps the session's model and effort beside its meta.json.
+  write(".grok/agent-host/sessions/g-2/meta.json", JSON.stringify({ schemaVersion: 1, sessionId: "g-2", createdAtMs: 1, isArchived: false }));
+  write(".grok/agent-host/sessions/g-2/grok-session-effort", "grok-4.7-build-fast\nhigh");
+  assert.deepEqual(usedBy("grok", { sessionId: "g-2", home }), { model: "grok-4.7-build-fast", effort: "high" });
+  write(".grok/agent-host/sessions/g-3/meta.json", JSON.stringify({ schemaVersion: 1, sessionId: "g-3", createdAtMs: 1, isArchived: false }));
+  write(".grok/agent-host/sessions/g-3/grok-session-model", "grok-4.7");
+  assert.deepEqual(usedBy("grok", { sessionId: "g-3", home }), { model: "grok-4.7", effort: null });
   assert.equal(usedBy("claude", { sessionId: "missing", home, env: {} }), null);
   assert.equal(usedBy("claude", { sessionId: "../x", home, env: {} }), null);
   assert.equal(usedBy("cursor", { sessionId: "c-1", home }), null);

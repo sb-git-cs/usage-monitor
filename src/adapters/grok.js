@@ -2,8 +2,9 @@ const fs = require("fs");
 const { grokAuth, cliOnPath, fileExists, writeSecretFile } = require("../paths");
 const { windowOf, emptyProvider } = require("../models");
 const { getJson, postForm, request } = require("../http");
-const { jwtExpMs } = require("../jwt");
+const { jwtExpMs, jwtClaims } = require("../jwt");
 const { sharedWeekly } = require("../subscription");
+const cursor = require("./cursor");
 
 const BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 const GRPC_CREDITS_URL = "https://grok.com/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig";
@@ -29,9 +30,15 @@ function readAuth() {
   return { json, mtimeMs };
 }
 
+// Grok Build 2.0 also keeps its Cursor sign-in here ("cursor::session"). That token is not an
+// xAI login: the billing endpoint answers 401 to it, so it must never be picked as the account.
+function isXaiLogin(key, value) {
+  if (!value || !value.key || /^cursor::/i.test(key)) return false;
+  return !/(^|[./])cursor\.(com|sh)(\/|$)/i.test(String(value.oidc_issuer || ""));
+}
+
 function pickEntry(json, preferredId) {
-  const values = Object.values(json || {});
-  const withKey = values.filter((v) => v && v.key);
+  const withKey = Object.entries(json || {}).filter(([k, v]) => isXaiLogin(k, v)).map(([, v]) => v);
   if (!withKey.length) return null;
   if (preferredId) {
     const chosen = withKey.find((v) => v.user_id === preferredId || v.email === preferredId);
@@ -308,6 +315,24 @@ async function fetchCreditsGrpc(token) {
   return parseCreditsGrpcWeb(res.buffer);
 }
 
+// With only the Cursor sign-in (or an xAI login that no longer works), the merged plan's pool is
+// read from Cursor's dashboard API, the same pool the Grok billing endpoint reports.
+async function viaCursor(token) {
+  const r = await cursor.readUsage(token);
+  if (!r.status || r.status.state !== "ok") {
+    const out = emptyProvider("grok", "Grok Build", r.status && r.status.state === "logged_out"
+      ? { state: "logged_out", hint: "Run: grok login" }
+      : { state: "fetch_failed", message: (r.status && r.status.message) || "Cursor sign-in not readable" });
+    if (r._rateLimited) Object.assign(out, { _rateLimited: true, _retryAfter: r._retryAfter });
+    return out;
+  }
+  const included = r.windows.find((w) => w.label === "Included") || r.windows[0];
+  const windows = included ? [{ ...included, label: included.kind === "weekly" ? "Weekly" : "Monthly" }] : [];
+  const sub = (jwtClaims(token) || {}).sub || null;
+  return { ...r, id: "grok", display_name: "Grok Build", plan: r.plan || "SuperGrok", windows, source: "api",
+    account_id: sub, account: null };
+}
+
 async function fetchUsage(cfg) {
   const p = probe();
   if (!p.creds_present && !p.cli_on_path) {
@@ -335,7 +360,9 @@ async function fetchUsage(cfg) {
   }
   const entry = pickEntry(json, cfg && cfg.accounts && cfg.accounts.grok);
   const topKey = Object.keys(json || {}).find((k) => json[k] === entry);
+  const cursorToken = cursor.cursorSessionOf(json);
   if (!entry) {
+    if (cursorToken) return viaCursor(cursorToken);
     return emptyProvider("grok", "Grok Build", {
       state: "unknown",
       message: "Grok is on an API key — SuperGrok weekly % is a subscription meter",
@@ -372,6 +399,7 @@ async function fetchUsage(cfg) {
   if (res.status === 403) forbidden.add(who);
   else forbidden.delete(who);
   if (res.status === 401) {
+    if (cursorToken) return viaCursor(cursorToken);
     return emptyProvider("grok", "Grok Build", {
       state: "logged_out",
       hint: "Run grok login (token expired)",
@@ -423,8 +451,10 @@ function linkToken(cfg) {
 // The account the meters read: the saved login the user picked, else the newest.
 function accountRef(cfg) {
   try {
-    const entry = pickEntry(readAuth().json, cfg && cfg.accounts && cfg.accounts.grok);
-    return entry && (entry.user_id || entry.email) ? String(entry.user_id || entry.email) : null;
+    const { json } = readAuth();
+    const entry = pickEntry(json, cfg && cfg.accounts && cfg.accounts.grok);
+    if (entry) return entry.user_id || entry.email ? String(entry.user_id || entry.email) : null;
+    return (jwtClaims(cursor.cursorSessionOf(json)) || {}).sub || null;
   } catch {
     return null;
   }

@@ -1,6 +1,6 @@
 const path = require("path");
 const fs = require("fs");
-const { cursorAuth, cursorStateDb, cliOnPath, fileExists } = require("../paths");
+const { cursorAuth, cursorStateDb, grokAuth, cliOnPath, fileExists } = require("../paths");
 const { readValue } = require("../cursor-local");
 const { windowOf, emptyProvider } = require("../models");
 const { postJson } = require("../http");
@@ -38,8 +38,24 @@ function tokenFromFiles() {
   return "";
 }
 
+// Grok Build 2.0 (the "unified" channel) signs in through Cursor and keeps that session in its
+// own auth file as "cursor::session", beside the xAI logins. It is a Cursor session token: the
+// Cursor dashboard API accepts it and the Grok billing endpoint refuses it.
+function cursorSessionOf(json) {
+  if (!json || typeof json !== "object") return "";
+  const found = Object.entries(json)
+    .filter(([k, v]) => /^cursor::/i.test(k) && v && typeof v.key === "string" && v.key.length > 20)
+    .map(([, v]) => v)
+    .sort((a, b) => String(b.create_time || "").localeCompare(String(a.create_time || "")));
+  return found.length ? found[0].key : "";
+}
+
+function grokSessionToken() {
+  try { return cursorSessionOf(readJson(grokAuth())); } catch { return ""; }
+}
+
 function accessToken() {
-  return tokenFromFiles() || readValue(safeDb(), "cursorAuth/accessToken");
+  return tokenFromFiles() || readValue(safeDb(), "cursorAuth/accessToken") || grokSessionToken();
 }
 
 function safeDb() {
@@ -47,7 +63,7 @@ function safeDb() {
 }
 
 function installed() {
-  return authFiles().some((file) => fileExists(file)) || fileExists(safeDb()) || cliOnPath("cursor") || cliOnPath("cursor-agent");
+  return authFiles().some((file) => fileExists(file)) || fileExists(safeDb()) || cliOnPath("cursor") || cliOnPath("cursor-agent") || !!grokSessionToken();
 }
 
 function headers(token) {
@@ -78,14 +94,20 @@ function planName(json) {
   return text ? text.slice(0, 40) : null;
 }
 
+// A Cursor account merged with xAI (Grok Build 2.0) has a weekly included-usage pool.
+function periodKind(plan) {
+  return /WEEKLY/i.test(String((plan && plan.planInfo && plan.planInfo.includedUsagePeriod) || "")) ? "weekly" : "monthly";
+}
+
 function provider(plan, usage) {
-  const end = resetsAt(usage && usage.billingCycleEnd);
+  const kind = periodKind(plan);
+  const end = (kind === "weekly" && resetsAt(plan.planInfo.includedUsageResetsAt)) || resetsAt(usage && usage.billingCycleEnd);
   const spend = usage && usage.planUsage && typeof usage.planUsage === "object" ? usage.planUsage : {};
   const windows = [];
   const add = (label, value) => {
     const used = finite(value);
     if (used == null) return;
-    windows.push(windowOf({ kind: "monthly", label, usedPct: used, resetsAt: end }));
+    windows.push(windowOf({ kind, label, usedPct: used, resetsAt: end }));
   };
   add("Included", spend.totalPercentUsed);
   add("Auto", spend.autoPercentUsed);
@@ -114,6 +136,10 @@ async function fetchUsage() {
       hint: installed() ? "Sign in to Cursor, or run: cursor-agent login" : "Install Cursor and sign in",
     });
   }
+  return readUsage(token);
+}
+
+async function readUsage(token) {
   let planRes;
   let usageRes;
   try {
@@ -154,4 +180,4 @@ function accountRef() {
   return (claims && claims.sub) || null;
 }
 
-module.exports = { id: "cursor", displayName: DISPLAY, fetchUsage, accessToken, linkToken, accountRef };
+module.exports = { id: "cursor", displayName: DISPLAY, fetchUsage, readUsage, accessToken, cursorSessionOf, grokSessionToken, linkToken, accountRef };

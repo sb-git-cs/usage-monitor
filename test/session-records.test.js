@@ -126,6 +126,31 @@ test("Grok Build sessions come from their summaries, without sub-agents or headl
   assert.equal(rows[0].tool, "grok");
 });
 
+test("Grok Build 2.0 sessions come from the agent host's meta.json; its copy of an imported 1.x session wins", (t) => {
+  const dir = tmpdir(t);
+  const host = (id, body, model) => {
+    const d = path.join(dir, "agent-host", "sessions", id);
+    write(path.join(d, "meta.json"), JSON.stringify({ schemaVersion: 1, sessionId: id, origin: "host-native", isArchived: false, latestRootBlobIdHex: "00", ...body }));
+    if (model) write(path.join(d, "grok-session-model"), model);
+  };
+  host("h1", { createdAtMs: NOW - 7200_000, updatedAtMs: NOW - 600_000, title: "Audit the nav", workspacePaths: ["D:\\work\\site"] }, "grok-4.7");
+  host("h2", { createdAtMs: NOW - 3600_000, workspacePaths: ["D:\\work\\api"] });
+  host("h3", { createdAtMs: NOW - 3600_000, updatedAtMs: NOW - 60_000, title: "Archived", isArchived: true });
+  write(path.join(dir, "agent-host", "sessions", "h4", "meta.json"), "{ not json");
+  // Grok 1.x left these; h1 was imported by 2.0 and h3 archived there.
+  for (const id of ["h1", "h3", "old"]) {
+    write(path.join(dir, "sessions", encodeURIComponent("D:\\work\\site"), id, "summary.json"),
+      JSON.stringify({ info: { id, cwd: "D:\\work\\site" }, generated_title: `1.x ${id}`, updated_at: "2026-10-14T10:00:00Z" }));
+  }
+  const rows = pick(reader(dir, { grokDir: () => dir }).read(), "grok");
+  const h2 = path.join(dir, "agent-host", "sessions", "h2", "meta.json");
+  assert.deepEqual(rows.map((r) => [r.id, r.name, r.cwd, r.started, r.last_active, r.model]), [
+    ["h1", "Audit the nav", "D:\\work\\site", NOW - 7200_000, NOW - 600_000, "grok-4.7"],
+    ["h2", "api", "D:\\work\\api", NOW - 3600_000, fs.statSync(h2).mtimeMs, undefined],
+    ["old", "1.x old", "D:\\work\\site", null, Date.parse("2026-10-14T10:00:00Z"), undefined],
+  ]);
+});
+
 test("Cursor Agent chats with a conversation are listed, and unchanged files are not parsed again", (t) => {
   const dir = tmpdir(t);
   const meta = (id, body) => write(path.join(dir, "chats", "h1", id, "meta.json"), JSON.stringify({ cwd: "D:\\work\\cli", createdAtMs: NOW - 7200_000, updatedAtMs: NOW - 600_000, ...body }));

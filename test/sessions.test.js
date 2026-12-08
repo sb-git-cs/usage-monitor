@@ -607,6 +607,32 @@ test("a Grok terminal shows its session title and turn state from Grok's own rec
   assert.deepEqual([view.sessions[0].key.startsWith("grok:31:"), view.sessions[0].name, view.sessions[0].state], [true, "api", "running"]);
 });
 
+test("a Grok Build 2.0 terminal takes its title and model from the agent host, and its turn state from the screen", async () => {
+  const dir = tmpdir();
+  const id = "e838a396-08fb-443f-978b-5a98ac89d4eb";
+  fs.writeFileSync(path.join(dir, "active_sessions.json"), JSON.stringify([{ session_id: id, pid: 41, cwd: "D:\\work\\site", opened_at: new Date(NOW - 3590_000).toISOString() }]));
+  const session = path.join(dir, "agent-host", "sessions", id);
+  fs.mkdirSync(session, { recursive: true });
+  fs.writeFileSync(path.join(session, "meta.json"), JSON.stringify({ schemaVersion: 1, sessionId: id, origin: "host-native", createdAtMs: NOW - 3590_000,
+    title: "Audit the navigation", isArchived: false, workspacePaths: ["D:\\work\\site"], latestRootBlobIdHex: "00" }));
+  fs.writeFileSync(path.join(session, "grok-session-effort"), "grok-4.7\nxhigh");
+  let screen = "⠋ Reading files  · 1 command still running · send a message to interrupt";
+  const start = toFiletime(NOW - 3600_000);
+  const request = async (req) => {
+    if (req.op === "scan") return { procs: [{ pid: 41, ppid: 1, name: "grok", start, cwd: "D:\\work\\site", cmd: "grok --always-approve" }] };
+    if (req.op === "screen") return { text: screen };
+    return { ok: true };
+  };
+  const none = path.join(dir, "none");
+  const w = createWatcher({ getConfig: () => ({}), platform: "win32", now: () => NOW, request,
+    claudeDir: () => none, codexDir: () => none, grokDir: () => dir, cursorDir: () => none });
+  let view = await w.scan();
+  assert.deepEqual(view.sessions.map((s) => [s.key, s.name, s.state, s.model]), [[`grok:${id}`, "Audit the navigation", "working", "grok-4.7"]]);
+  screen = "> \nGrok 4.7";
+  view = await w.scan();
+  assert.equal(view.sessions[0].state, "running");
+});
+
 test("on macOS and Linux, Grok sessions are listed from its records without typing", async () => {
   const grokDir = grokFixture({ pid: process.pid, cwd: "/home/u/api", id: "01a1-mac", title: "Port the parser",
     events: [{ type: "turn_ended", outcome: "completed" }], openedAt: new Date(NOW).toISOString() });

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.18.1 — 2026-12-08
+
+- **Grok Build 2.0 no longer stops the Grok meter.** Grok Build's "unified" release (2.0) signs in through Cursor and saves that login (`cursor::session`) in `~/.grok/auth.json` beside the xAI one. The meter took the newest login there, the Cursor one, which Grok's billing service refuses: the meter said "Run grok login (token expired)" and recorded no readings. It now reads with the xAI login only. When there is no xAI login, or it is refused, it reads the shared weekly pool through Cursor's usage service with the Cursor login. The Cursor login is no longer offered as a Grok account in Settings.
+- **Cursor reads with Grok Build 2.0's login.** Without the Cursor app or `cursor-agent` signed in, the Cursor meter uses the Cursor login Grok Build 2.0 keeps, and Settings shows Cursor as signed in. A plan merged with xAI reports a weekly pool, which is now shown as weekly with its weekly reset instead of as monthly.
+- **Grok Build 2.0 sessions are listed again.** 2.0 keeps each session in `~/.grok/agent-host/sessions/<id>/` (a `meta.json` and a `session.sqlite` in Cursor Agent's format) instead of `~/.grok/sessions`. The Sessions card shows a running 2.0 session's title and model (whether a turn is running comes from its terminal's screen, as 2.0 keeps no turn events), the Recent list and resume include 2.0 sessions, Session files lists their file changes and turns, and the model picker reads the model and effort a 2.0 session last used. A 1.x session that 2.0 imported is listed once, from 2.0's copy; archived 2.0 sessions are left out.
+
 ## 1.18.0 — 2026-11-17
 
 - **Tokens and cost per session and per model.** Insights and its report now say which coding session used how many tokens, of which model, and what they would cost at API list prices, with a cumulative view per model.

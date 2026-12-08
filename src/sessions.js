@@ -4,6 +4,7 @@ const { claudeConfigDir, codexHome, grokHome, cursorCliDir, cliOnPath } = requir
 const winhelper = require("./winhelper");
 const { launchFlags, resumeCommand, cleanModel } = require("./session-log");
 const { createRecordReader } = require("./session-records");
+const grokHost = require("./grok-host");
 
 // Coding sessions running in a terminal, and resuming the ones a usage limit stopped.
 // Claude Code records each running session in ~/.claude/sessions/<pid>.json; Codex has no such
@@ -649,6 +650,12 @@ function createWatcher({
 
   // Title and turn state of one Grok session.
   function grokSession(record) {
+    // Grok Build 2.0 keeps no turn events: its screen tells whether a turn runs.
+    const hosted = grokHost.hostSessionDir(grokDir(), record.session_id);
+    if (hosted) {
+      const meta = grokHost.readHostMeta(hosted);
+      return { name: (meta && meta.title) || null, state: null, model: grokHost.readHostModel(hosted)?.model || null };
+    }
     const dir = grokSessionDir(grokDir(), record.cwd, record.session_id);
     if (!dir) return { name: null, state: null, model: null };
     let name = null;

@@ -64,6 +64,20 @@ function harness(files, cred, extra = {}) {
   return { accounts, opened, vault };
 }
 
+test("Grok Build 2.0's Cursor session is not a Grok account; it signs Cursor in", async () => {
+  const files = {
+    [grokAuth]: JSON.stringify({
+      "cursor::session": { key: "c".repeat(40), user_id: "user_merged", email: null, create_time: "2026-12-08T06:38:51Z", oidc_issuer: "https://cursor.com" },
+      "https://auth.x.ai::client": { key: "grok-secret", user_id: "xai-user", email: "x@example.com", create_time: "2026-11-16T17:25:18Z" },
+    }),
+  };
+  const { accounts } = harness(files);
+  const byId = Object.fromEntries((await accounts.refresh({})).map((row) => [row.id, row]));
+  assert.equal(byId.grok.account, "x@example.com");
+  assert.deepEqual(byId.grok.choices.map((choice) => choice.id), ["xai-user"]);
+  assert.equal(byId.cursor.signed_in, true);
+});
+
 test("account labels come from saved sign-ins and never include tokens", async () => {
   const files = {
     [claudeJson]: JSON.stringify({ oauthAccount: { emailAddress: "claude@example.com", displayName: "Claude User" } }),

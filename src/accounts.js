@@ -118,8 +118,10 @@ function readGrok(preferred) {
   const json = readJson(grokAuth());
   if (!json || typeof json !== "object") return base;
   const found = [];
-  for (const entry of Object.values(json)) {
+  for (const [key, entry] of Object.entries(json)) {
     if (!entry || typeof entry !== "object" || !entry.key) continue;
+    // Grok Build 2.0's Cursor sign-in ("cursor::session") is not an xAI account to choose.
+    if (/^cursor::/i.test(key)) continue;
     const email = emailOf({ email: entry.email });
     const name = clean(entry.first_name);
     const id = clean(entry.user_id) || email;
@@ -171,6 +173,12 @@ function readCursor() {
     token = !!(auth && typeof auth.accessToken === "string" && auth.accessToken.length > 20);
   } catch {
     token = false;
+  }
+  // Grok Build 2.0 keeps a Cursor sign-in in its own auth file.
+  if (!token) {
+    let grok = null;
+    try { grok = readJson(grokAuth()); } catch { grok = null; }
+    token = !!(grok && typeof grok === "object" && Object.entries(grok).some(([k, v]) => /^cursor::/i.test(k) && v && typeof v.key === "string" && v.key.length > 20));
   }
   try {
     email = emailOf({ email: readValue(cursorStateDb(), "cursorAuth/cachedEmail") });

@@ -43,6 +43,8 @@ Sign in once to the tools you want metered (`claude`, `codex login`, `agy`, `gro
 
 ## What you see
 
+**New in 1.18.1:** works with **Grok Build 2.0**. Its "unified" release signs in through Cursor and keeps that login beside the xAI one; the Grok meter no longer mistakes it for the Grok account (it showed "token expired" and recorded nothing), and the Cursor meter now finds it, so Cursor reads without the Cursor app installed. Grok Build 2.0 sessions, kept in a new place, are back in the Sessions card, Recent list, Session files and the model picker.
+
 **New in 1.18.0:** Insights and its report show which coding session used how many tokens, of which model, and what they would cost at API list prices, with a cumulative view per model (subscription plans are not billed per token; **Session CSV** exports it all). The panel's Codex card lists your banked resets and when each one expires. The app is also much lighter: on Windows it idles at about 137 MB of private memory in 3 processes instead of about 763 MB in 14, one small helper replaces the PowerShell processes it kept open, and the Windows download is about 13 MB smaller.
 
 **New in 1.17.1:** the **Session files** window also lists **Antigravity** and **Cursor Agent** sessions, read from their own conversation databases, so the PDFs, documents and code an Antigravity conversation wrote show up next to the Claude Code, Codex and Grok Build ones. Recent rows of both tools get a file count on the panel's Sessions card.
@@ -100,7 +102,7 @@ The chips now stack in **two compact rows**, with short provider percentages and
 | OpenAI | Codex | 5-hour and weekly |
 | Gemini | Gemini (Antigravity CLI / Gemini CLI) | 5-hour and weekly |
 | xAI | Grok Build | Weekly; monthly billing fallback when reported (no 5-hour bar) |
-| Cursor | Cursor | Monthly plan allowance; extra-usage credits separately |
+| Cursor | Cursor | Monthly plan allowance (weekly on a plan merged with xAI); extra-usage credits separately |
 | GitHub | GitHub Copilot | Monthly premium requests and chat/completions where the plan meters them |
 | Windsurf | Windsurf / Devin | Daily and weekly allowances; extra usage as credits |
 | Kiro | Kiro | Monthly credits (and trial credits while they last) |
@@ -206,7 +208,7 @@ Version 1.4.0 publishes desktop downloads only; build Android from source using 
   - [Codex](https://github.com/openai/codex) (`codex`)
   - [Antigravity CLI](https://antigravity.google/) (`agy`) or [Gemini CLI](https://github.com/google-gemini/gemini-cli) (`gemini`)
   - [Grok Build](https://grok.com/) (`grok`)
-  - [Cursor](https://cursor.com/) (signed in in the app, or `cursor-agent login`)
+  - [Cursor](https://cursor.com/) (signed in in the app, `cursor-agent login`, or Grok Build 2.0's sign-in)
   - [GitHub Copilot](https://github.com/features/copilot) (signed in to GitHub in the editor, or `gh auth login`)
   - [Windsurf / Devin](https://devin.ai/) (signed in in Devin Desktop; the `devin` CLI's own login shows sign-in state only), [Kiro](https://kiro.dev/) (signed in in the Kiro IDE, or `kiro-cli login`), [Amp](https://ampcode.com/) (`amp login`), [OpenCode](https://opencode.ai/) (`opencode auth login`), [Qwen Code](https://github.com/QwenLM/qwen-code) (`/auth` inside the app; sign-in and sessions only, as Qwen reports no quota) and [Kimi Code](https://www.kimi.com/code) (`kimi login`)
 

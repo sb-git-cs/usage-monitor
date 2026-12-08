@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { claudeConfigDir, codexHome, grokHome, cursorCliDir, geminiHome, home } = require("./paths");
 const { clip, baseName } = require("./session-log");
+const grokHost = require("./grok-host");
 
 // Past sessions from each coding CLI's own records, for the recent list. A file is parsed again
 // only when its size or time changed, and the large ones (whole transcripts, chat databases) are
@@ -311,12 +312,26 @@ function createRecordReader({
   function grok() {
     const root = path.join(grokDir(), "sessions");
     const out = [];
+    // Grok Build 2.0: agent-host/sessions/<id>/meta.json. Its copy of an imported 1.x session wins.
+    const hosted = new Set();
+    for (const id of grokHost.hostSessionIds(grokDir())) {
+      const dir = path.join(grokHost.hostSessionsRoot(grokDir()), id);
+      const file = path.join(dir, "meta.json");
+      const { st, value: m } = parsed(file, () => grokHost.parseHostMeta(fs.readFileSync(file, "utf8"), id));
+      hosted.add(id);
+      if (!m || m.archived) continue;
+      out.push(entry("grok", "grok", "Grok Build", {
+        id: m.id, cwd: m.cwd, name: m.title, started: m.created, last_active: m.updated ?? st.mtimeMs,
+        model: grokHost.readHostModel(dir)?.model || null,
+      }));
+    }
     for (const group of list(root)) {
       for (const dir of list(path.join(root, group))) {
         const file = path.join(root, group, dir, "summary.json");
         const { st, value: s } = parsed(file, () => JSON.parse(fs.readFileSync(file, "utf8")));
         if (!s || typeof s !== "object") continue;
         if (s.session_kind === "subagent" || s.session_kind === "headless" || (s.agent_name && s.agent_name !== "grok-build-plan")) continue;
+        if (hosted.has(s.info?.id || dir)) continue;
         let cwd = s.info?.cwd;
         if (!cwd) {
           try {

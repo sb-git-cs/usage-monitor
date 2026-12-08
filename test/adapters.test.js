@@ -370,6 +370,98 @@ test("Grok reads the saved account the user picked", async () => {
   assert.match(auth, /Bearer new-token/);
 });
 
+// Grok Build 2.0 ("unified" channel) writes its Cursor sign-in beside the xAI login, newer than it.
+const cursorSessionJwt = `h.${Buffer.from(JSON.stringify({ sub: "user_merged", iss: "https://authentication.cursor.sh", exp: 4102444800 })).toString("base64url")}.s`;
+const cursorSession = { key: cursorSessionJwt, auth_mode: "oidc", create_time: "2026-12-08T06:38:51Z", user_id: "user_merged", email: null, refresh_token: "crt", oidc_issuer: "https://cursor.com" };
+const mergedPlan = { planInfo: { planName: "Premium", includedUsagePeriod: "INCLUDED_USAGE_PERIOD_WEEKLY", includedUsageResetsAt: "4102444800000" }, isMerged: true };
+const mergedUsage = { billingCycleEnd: "4102444800000", planUsage: { totalPercentUsed: 65.7, autoPercentUsed: 65.7 } };
+
+test("Grok never reads its billing with Grok Build 2.0's Cursor session", async () => {
+  const stored = {
+    "cursor::session": cursorSession,
+    "https://auth.x.ai::client": { key: "xai-token", user_id: "xai-user", email: "x@example.com", create_time: "2026-11-16T17:25:18Z" },
+  };
+  let auth = "";
+  const adapter = load("src/adapters/grok.js", {
+    fs: { statSync: () => ({ mtimeMs: 1 }), readFileSync: () => JSON.stringify(stored) },
+    "../paths": { ...noPaths, grokAuth: () => "fake", fileExists: () => true },
+    "../http": {
+      getJson: async (_url, headers) => {
+        auth = headers.Authorization;
+        return { status: 200, json: { config: { creditUsagePercent: 65, currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", end: "2099-01-01T00:00:00Z" } } } };
+      },
+      postForm: async () => ({ status: 404 }),
+      request: async () => ({ status: 404 }),
+    },
+  });
+  const result = await adapter.fetchUsage({});
+  assert.equal(result.status.state, "ok");
+  assert.equal(auth, "Bearer xai-token");
+  assert.equal(result.account_id, "xai-user");
+  assert.equal(adapter.accountRef({}), "xai-user");
+  assert.equal(adapter.linkToken({}).access_token, "xai-token");
+});
+
+test("Grok with only Grok Build 2.0's Cursor session reads the merged plan from Cursor", async () => {
+  const urls = [];
+  const http = {
+    getJson: async () => { throw new Error("the Grok billing endpoint refuses a Cursor session"); },
+    postJson: async (url, headers) => {
+      urls.push(url);
+      assert.equal(headers.Authorization, `Bearer ${cursorSessionJwt}`);
+      return { status: 200, json: url.endsWith("GetPlanInfo") ? mergedPlan : mergedUsage };
+    },
+  };
+  const cursorAdapter = load("src/adapters/cursor.js", { "../http": http });
+  const adapter = load("src/adapters/grok.js", {
+    fs: { statSync: () => ({ mtimeMs: 1 }), readFileSync: () => JSON.stringify({ "cursor::session": cursorSession }) },
+    "../paths": { ...noPaths, grokAuth: () => "fake", fileExists: () => true },
+    "../http": http,
+    "./cursor": cursorAdapter,
+  });
+  const result = await adapter.fetchUsage({});
+  assert.equal(result.status.state, "ok");
+  assert.equal(result.id, "grok");
+  assert.deepEqual(result.windows.map((w) => [w.kind, w.label, Math.round(w.used_pct)]), [["weekly", "Weekly", 66]]);
+  assert.equal(result.windows[0].resets_at, new Date(4102444800000).toISOString());
+  assert.equal(result.account_id, "user_merged");
+  assert.equal(adapter.accountRef({}), "user_merged");
+  assert.equal(urls.length, 2);
+});
+
+test("Grok falls back to the Cursor session when the xAI login is refused", async () => {
+  const stored = { "cursor::session": cursorSession, "https://auth.x.ai::client": { key: "dead", user_id: "xai-user", create_time: "2026-11-16" } };
+  const http = {
+    getJson: async () => ({ status: 401 }),
+    postForm: async () => ({ status: 404 }),
+    postJson: async (url) => ({ status: 200, json: url.endsWith("GetPlanInfo") ? mergedPlan : mergedUsage }),
+  };
+  const adapter = load("src/adapters/grok.js", {
+    fs: { statSync: () => ({ mtimeMs: 1 }), readFileSync: () => JSON.stringify(stored) },
+    "../paths": { ...noPaths, grokAuth: () => "fake", fileExists: () => true },
+    "../http": http,
+    "./cursor": load("src/adapters/cursor.js", { "../http": http }),
+  });
+  const result = await adapter.fetchUsage({});
+  assert.equal(result.status.state, "ok");
+  assert.equal(result.windows[0].kind, "weekly");
+});
+
+test("Cursor finds Grok Build 2.0's Cursor session and labels a merged plan's pool weekly", async () => {
+  const http = { postJson: async (url) => ({ status: 200, json: url.endsWith("GetPlanInfo") ? mergedPlan : mergedUsage }) };
+  const adapter = load("src/adapters/cursor.js", {
+    fs: { readFileSync: (file) => { if (file !== "grok.json") throw new Error("ENOENT"); return JSON.stringify({ "cursor::session": cursorSession }); } },
+    "../paths": { ...noPaths, cursorAuth: () => "auth.json", cursorStateDb: () => "state.vscdb", grokAuth: () => "grok.json" },
+    "../cursor-local": { readValue: () => "" },
+    "../http": http,
+  });
+  assert.equal(adapter.accessToken(), cursorSessionJwt);
+  assert.equal(adapter.accountRef(), "user_merged");
+  const result = await adapter.fetchUsage();
+  assert.equal(result.status.state, "ok");
+  assert.ok(result.windows.length && result.windows.every((w) => w.kind === "weekly"));
+});
+
 test("Grok monthly billing fallback is not mislabeled as a weekly quota", () => {
   const adapter = load("src/adapters/grok.js", {}, ["mapBilling"]);
   const result = adapter.mapBilling({ used: { val: 25 }, monthlyLimit: { val: 100 }, productUsage: [null, {}] });

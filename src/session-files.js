@@ -5,14 +5,15 @@ const { performance } = require("node:perf_hooks");
 const { claudeConfigDir, codexHome, grokHome, cursorCliDir, geminiHome, home } = require("./paths");
 const { clip, baseName } = require("./session-log");
 const { fromFileUri } = require("./session-records");
+const grokHost = require("./grok-host");
 
 // The files each coding CLI session wrote, from the CLI's own records: what the record says it
 // created or edited, plus output files that appeared in the session's folder while it was working
 // (a guess, shown as "generated"). Transcripts run to gigabytes and this runs in the main process
 // beside the widgets, so each record file is read once: its parse state is kept (and saved to
 // cacheFile) and a later scan reads only the bytes appended since. Lines are searched as bytes;
-// only the few that hold a write are decoded. Cursor Agent and Antigravity keep SQLite databases
-// instead: those are opened read-only and only the rows added since are read.
+// only the few that hold a write are decoded. Cursor Agent, Grok Build 2.0 and Antigravity keep
+// SQLite databases instead: those are opened read-only and only the rows added since are read.
 
 const DAY_MS = 86400_000;
 const CHUNK = 4 * 1024 * 1024;
@@ -984,16 +985,26 @@ function createSessionFiles({
 
   // Blobs are only added, or replaced by the same bytes, but one can be deleted and its rowid
   // taken by the next: when the last row read is not the blob remembered, the chat is read again.
-  async function cursorRead(db, e, file, cwd) {
-    if (e.offset > 0 && db.prepare("SELECT id FROM blobs WHERE rowid = ?").get(e.offset)?.id !== e.st.top) {
+  // Cursor Agent's store.db keeps them in blobs (id, data); Grok Build 2.0's session.sqlite in
+  // cursorDiskKV (key "agentKv:blob:<sha256>", value), where a replaced key also takes a new rowid.
+  const BLOB_TABLES = {
+    cursor: { top: "SELECT id AS k FROM blobs WHERE rowid = ?", rows: "SELECT rowid AS r, id AS k, data AS v FROM blobs WHERE rowid > ? ORDER BY rowid" },
+    grok: {
+      top: "SELECT key AS k FROM cursorDiskKV WHERE rowid = ?",
+      rows: "SELECT rowid AS r, key AS k, value AS v FROM cursorDiskKV WHERE rowid > ? AND key LIKE 'agentKv:blob:%' ORDER BY rowid",
+    },
+  };
+
+  async function cursorRead(db, e, file, cwd, layout = BLOB_TABLES.cursor) {
+    if (e.offset > 0 && db.prepare(layout.top).get(e.offset)?.k !== e.st.top) {
       e.offset = 0;
       e.st = FRESH.cursor();
     }
     const st = e.st;
-    await eachRow(file, db.prepare("SELECT rowid AS r, id, data FROM blobs WHERE rowid > ? ORDER BY rowid"), [e.offset], "r", (row) => {
+    await eachRow(file, db.prepare(layout.rows), [e.offset], "r", (row) => {
       e.offset = row.r;
-      st.top = String(row.id);
-      cursorBlob(st, asBuffer(row.data), ctx, cwd);
+      st.top = String(row.k);
+      cursorBlob(st, asBuffer(row.v), ctx, cwd);
     });
   }
 
@@ -1152,11 +1163,12 @@ function createSessionFiles({
 
   async function grok(run) {
     const root = path.join(grokDir(), "sessions");
-    const out = [];
+    // Grok Build 2.0's sessions first; its copy of an imported 1.x session replaces the 1.x one.
+    const { out, ids: hosted } = await grokHosted(run);
     for (const group of await entries(root)) {
       if (!group.isDirectory()) continue;
       for (const ent of await entries(path.join(root, group.name))) {
-        if (!ent.isDirectory() || (run.only && !run.only.has(`grok:${ent.name}`))) continue;
+        if (!ent.isDirectory() || hosted.has(ent.name) || (run.only && !run.only.has(`grok:${ent.name}`))) continue;
         const dir = path.join(root, group.name, ent.name);
         const names = ["summary.json", "updates.jsonl", "events.jsonl"].map((n) => path.join(dir, n));
         const [sum, upd, evs] = await Promise.all(names.map(statOf));
@@ -1235,29 +1247,73 @@ function createSessionFiles({
         continue;
       }
       if (meta.hasConversation === false) continue;
-      const cwd = typeof meta.cwd === "string" ? meta.cwd : "";
-      let e;
+      const info = { title: meta.title, cwd: meta.cwd, created: meta.createdAtMs, updated: meta.updatedAtMs };
+      const s = await blobSession("cursor", id, info, file, stat, walStat, run, BLOB_TABLES.cursor);
+      if (s) out.push(s);
+    }
+    return out;
+  }
+
+  // One session kept as agent.v1 blobs (Cursor Agent, Grok Build 2.0), or null when unreadable.
+  async function blobSession(tool, id, info, file, stat, walStat, run, layout) {
+    const cwd = typeof info.cwd === "string" ? info.cwd : "";
+    const active = activeAt(stat, walStat);
+    let e;
+    try {
+      e = await dbRecord(file, "cursor", stat, walStat, run, (db, x) => cursorRead(db, x, file, cwd, layout));
+    } catch {
+      run.coverage.skipped++;
+      return null;
+    }
+    const st = e.st;
+    const started = ms(info.created);
+    const updated = ms(info.updated);
+    // A write with no time of its own is dated by the file, or else by the chat's last update.
+    const writes = Object.values(st.w).map((w) => [...w]);
+    const undated = writes.filter((w) => !(w[2] > 0));
+    (await mapLimit(undated, STAT_LIMIT, (w) => statOf(w[0]))).forEach((s, j) => { undated[j][2] = s ? s.mtimeMs : updated ?? active; });
+    const span = started != null && updated != null && updated >= started && updated - started <= CURSOR_SPAN_MAX ? [[started, updated]] : [];
+    const lasts = [updated, st.last].filter(Number.isFinite);
+    return {
+      tool, id, name: typeof info.title === "string" ? info.title : "", cwd, started: started ?? st.first,
+      last_active: lasts.length ? Math.max(...lasts) : active, writes: [writes], intervals: st.first != null ? turns(st) : span,
+    };
+  }
+
+  // Grok Build 2.0: agent-host/sessions/<id>/ holds meta.json and the session's session.sqlite.
+  async function grokHosted(run) {
+    const root = grokHost.hostSessionsRoot(grokDir());
+    const found = [];
+    const ids = new Set();
+    for (const ent of await entries(root)) {
+      if (!ent.isDirectory()) continue;
+      ids.add(ent.name);
+      if (!run.only || run.only.has(`grok:${ent.name}`)) found.push({ id: ent.name, dir: path.join(root, ent.name) });
+    }
+    const stats = await mapLimit(found, STAT_LIMIT, (f) => Promise.all([statOf(path.join(f.dir, "session.sqlite")), statOf(path.join(f.dir, "session.sqlite-wal"))]));
+    const out = [];
+    for (let i = 0; i < found.length; i++) {
+      const { id, dir } = found[i];
+      const [stat, walStat] = stats[i];
+      if (!stat) continue;
+      const file = path.join(dir, "session.sqlite");
+      run.seen.add(file);
+      if (activeAt(stat, walStat) < run.since) continue;
+      let meta = null;
       try {
-        e = await dbRecord(file, "cursor", stat, walStat, run, (db, x) => cursorRead(db, x, file, cwd));
+        meta = grokHost.parseHostMeta(await fs.promises.readFile(path.join(dir, "meta.json"), "utf8"), id);
       } catch {
+        /* counted below */
+      }
+      if (!meta) {
         run.coverage.skipped++;
         continue;
       }
-      const st = e.st;
-      const started = ms(meta.createdAtMs);
-      const updated = ms(meta.updatedAtMs);
-      // A write with no time of its own is dated by the file, or else by the chat's last update.
-      const writes = Object.values(st.w).map((w) => [...w]);
-      const undated = writes.filter((w) => !(w[2] > 0));
-      (await mapLimit(undated, STAT_LIMIT, (w) => statOf(w[0]))).forEach((s, j) => { undated[j][2] = s ? s.mtimeMs : updated ?? active; });
-      const span = started != null && updated != null && updated >= started && updated - started <= CURSOR_SPAN_MAX ? [[started, updated]] : [];
-      const lasts = [updated, st.last].filter(Number.isFinite);
-      out.push({
-        tool: "cursor", id, name: typeof meta.title === "string" ? meta.title : "", cwd, started: started ?? st.first,
-        last_active: lasts.length ? Math.max(...lasts) : active, writes: [writes], intervals: st.first != null ? turns(st) : span,
-      });
+      if (meta.archived) continue;
+      const s = await blobSession("grok", meta.id, meta, file, stat, walStat, run, BLOB_TABLES.grok);
+      if (s) out.push(s);
     }
-    return out;
+    return { out, ids };
   }
 
   // Antigravity's titles and folders: its metadata cache, then the prompt history. Both are small
