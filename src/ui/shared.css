@@ -52,7 +52,7 @@ html.fit .chips { pointer-events: auto; }
   --net-rx: #6bbeff;
   --net-tx: #b29aff;
   display: inline-flex; align-items: stretch; width: max-content; height: 46px;
-  gap: 3px; padding: 2px 5px 2px 2px; border: 1px solid var(--divider);
+  gap: 3px; padding: 2px 4px 2px 2px; border: 1px solid var(--divider);
   border-radius: 9px; background: #101927; color: var(--text); white-space: nowrap;
   font-size: 10.5px; font-weight: 650; font-variant-numeric: tabular-nums;
 }
@@ -86,7 +86,7 @@ html.fit .chips { pointer-events: auto; }
 button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--codex); outline-offset: 2px; }
 .chips button:focus-visible { outline-offset: -2px; }
 .chip-grip {
-  width: 9px; align-self: center; height: 16px; margin: 0 1px;
+  width: 9px; align-self: center; height: 16px;
   cursor: grab; opacity: .6;
   background: radial-gradient(circle, var(--muted) 1px, transparent 1.3px) center / 4px 5px;
 }
@@ -95,10 +95,10 @@ button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 
 .chips #root, .system-chips {
   display: grid; grid-template-rows: repeat(2, minmax(0, 1fr)); grid-auto-flow: column; gap: 2px;
 }
-.chips #root { grid-auto-columns: minmax(52px, max-content); }
+.chips #root { grid-auto-columns: minmax(48px, max-content); }
 .chips .pct-icon {
   position: relative; overflow: hidden; display: flex; align-items: center; justify-content: space-between;
-  padding: 0 5px; gap: 3px; background: var(--well); min-width: max-content;
+  padding: 0 4px; gap: 3px; background: var(--well); min-width: max-content;
 }
 .pct-icon .who { display: inline-flex; align-items: center; justify-content: center; }
 .pct-icon .who .brand-mark { width: 12px; height: 12px; flex-basis: 12px; }
@@ -143,7 +143,7 @@ button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 
   grid-column: 3; grid-row: 1 / span 2; width: 7ch; min-width: 7ch; overflow: hidden;
   text-overflow: ellipsis; text-align: center; color: var(--muted); font-size: 9px;
 }
-.chips .net-chip { background: transparent; }
+.chips .net-chip { padding: 0 2px; background: transparent; }
 .chips .net-chip.idle { display: flex; gap: 4px; color: var(--muted); }
 .net-arrow { font-weight: 800; font-size: 12px; }
 .net-arrow.rx { color: var(--net-rx); }
@@ -168,7 +168,7 @@ button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 
 .battery-chip.charging span { color: var(--ok); }
 .battery-chip.low span, .system-chip.busy .system-value { color: var(--amber); }
 .battery-chip.critical span { color: var(--alert-ink); }
-.system-chips { column-gap: 7px; padding-left: 6px; border-left: 1px solid var(--divider); }
+.system-chips { column-gap: 5px; padding-left: 4px; border-left: 1px solid var(--divider); }
 .system-chip { display: flex; align-items: center; justify-content: space-between; gap: 2px; line-height: 1; }
 .system-label { font-size: 8.5px; color: var(--muted); font-weight: 600; }
 .system-value { font-size: 10px; width: 4.4ch; min-width: 4.4ch; text-align: right; }
