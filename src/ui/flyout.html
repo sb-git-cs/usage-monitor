@@ -7,12 +7,17 @@
   <link rel="stylesheet" href="shared.css" />
   <link rel="stylesheet" href="flyout.css" />
   <script src="../battery-model.js"></script>
+  <script src="chart-points.js"></script>
   <script src="battery-chart.js"></script>
 </head>
 <body>
   <div class="hud flyout" id="root">
     <header class="head">
       <div class="brand">
+        <svg class="app-symbol" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="1" y="1" width="30" height="30" rx="9" fill="currentColor"/>
+          <path d="M8 21v-4m8 4V8m8 13v-8" stroke="var(--bg)" stroke-width="3.6" stroke-linecap="round"/>
+        </svg>
         <span class="brand-title">Usage Monitor</span>
         <span class="brand-sub" id="updated" role="status">Waiting for readings…</span>
       </div>
@@ -21,7 +26,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
         </button>
         <button class="icon-btn" id="insights" type="button" title="Insights and reports" aria-label="Insights and reports">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/></svg><span>Insights</span>
         </button>
         <button class="icon-btn" id="files" type="button" title="Session files" aria-label="Session files">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h6"/></svg>
@@ -55,16 +60,17 @@
       </div>
     </section>
     <section class="overview" id="overview" aria-label="Plan overview">
-      <div class="tile"><span class="tile-label">Plans reporting</span><strong id="overviewReporting">Waiting</strong><span class="tile-sub" id="overviewReportingSub"></span></div>
-      <div class="tile"><span class="tile-label">Needs attention</span><strong id="overviewAttention">Waiting</strong><span class="tile-sub" id="overviewAttentionSub"></span></div>
-      <div class="tile"><span class="tile-label">Next reset</span><strong id="overviewReset">Waiting</strong><span class="tile-sub" id="overviewResetSub"></span></div>
+      <div class="tile reporting"><span class="tile-label"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Reporting</span><strong id="overviewReporting">Waiting</strong><span class="tile-sub" id="overviewReportingSub"></span></div>
+      <div class="tile attention"><span class="tile-label"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.4 4.8a1.8 1.8 0 0 1 3.2 0l8 13.1a1.7 1.7 0 0 1-1.5 2.6H3.9a1.7 1.7 0 0 1-1.5-2.6zM12 10v4m0 3h.01"/></svg><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>Attention</span><strong id="overviewAttention">Waiting</strong><span class="tile-sub" id="overviewAttentionSub"></span></div>
+      <div class="tile upcoming"><span class="tile-label"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Next reset</span><strong id="overviewReset">Waiting</strong><span class="tile-sub" id="overviewResetSub"></span></div>
     </section>
-    <div class="section-caption">
+    <div class="section-caption plan-caption">
       <h2 class="section-title">Plan usage <span class="caption-detail">% used · time until reset</span></h2>
       <span class="caption-side" id="overviewCoverage"></span>
+      <button id="planDetails" class="text-btn" type="button" aria-expanded="false" aria-controls="body" hidden>Details</button>
     </div>
     <div id="body"></div>
-    <section class="session-card card" id="sessions" hidden aria-label="Coding sessions">
+    <section class="session-card card" id="sessions" tabindex="-1" hidden aria-label="Coding sessions">
       <div class="p-head">
         <h2 class="p-name"><span class="glyph" aria-hidden="true">›_</span><span>Sessions</span><span class="session-count" id="sessionCount"></span></h2>
         <div class="session-tools">
@@ -84,7 +90,7 @@
     </div>
     <section class="net-card card" id="net" hidden title="Open Network usage" role="button" tabindex="0" aria-label="Open network usage monitor">
       <div class="p-head">
-        <h2 class="p-name"><span class="glyph" aria-hidden="true">⇅</span><span>Network</span></h2>
+        <h2 class="p-name"><span class="glyph" aria-hidden="true"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v16m-4-4 4 4 4-4m6 6V5m-4 4 4-4 4 4"/></svg></span><span>Network</span></h2>
         <span class="p-plan link-like" id="netState">Open monitor ›</span>
       </div>
       <div class="net-row">
@@ -96,7 +102,7 @@
     </section>
     <section class="battery-card card" id="batteryCard" hidden tabindex="-1" aria-label="Battery">
       <div class="p-head">
-        <h2 class="p-name"><span class="glyph battery-glyph" aria-hidden="true">▮</span><span id="batteryLevel">Battery</span></h2>
+        <h2 class="p-name"><span class="glyph battery-glyph" aria-hidden="true"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="18" height="12" rx="3"/><path d="M22 10v4M6 10v4m3-4v4m3-4v4"/></svg></span><span id="batteryLevel">Battery</span></h2>
         <button class="text-btn" id="batteryHistory" type="button">History ›</button>
       </div>
       <p class="battery-status" id="batteryStatus" role="status"></p>

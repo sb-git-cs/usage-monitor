@@ -364,6 +364,7 @@ async function refresh(preferred, enabled = () => true) {
     next.copilot.account_id = cached.copilot.account_id;
   }
   for (const id of SAVED_TOOLS) {
+    if (!enabled(id)) { next[id] = blank(id); continue; }
     await stash(id, next[id]);
     next[id] = withSaved(id, next[id]);
   }

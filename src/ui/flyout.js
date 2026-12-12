@@ -8,7 +8,16 @@ document.getElementById("files").addEventListener("click", (e) => {
   window.usage.openFiles();
 });
 let display = { order: [], hidden: [] };
+let enabled = {};
+const details = document.getElementById("planDetails");
+details.addEventListener("click", () => {
+  const open = root.classList.toggle("show-details");
+  details.setAttribute("aria-expanded", String(open));
+  details.textContent = open ? "Less detail" : "Details";
+  scheduleFit();
+});
 function applyDisplay(prefs) {
+  enabled = prefs.providers_enabled || {};
   display = prefs.display || { order: [], hidden: [] };
   root.classList.toggle("light", display.theme === "light" || (display.theme === "system" && !prefs.dark));
   root.classList.toggle("compact", !!display.compact);
@@ -209,24 +218,37 @@ function showNotice(text) {
 }
 
 function renderUpdated() {
+  const refreshing = refreshingSince > 0 && Date.now() - refreshingSince < 15000;
+  const refresh = document.getElementById("refresh");
+  if (refresh.disabled !== refreshing) {
+    refresh.disabled = refreshing;
+    refresh.setAttribute("aria-busy", String(refreshing));
+  }
   updated.classList.remove("warn");
   if (notice.text && Date.now() < notice.until) {
     updated.textContent = notice.text;
+    delete updated.dataset.time;
     updated.title = notice.text;
     return;
   }
   // Until the next snapshot arrives, at most 15 s.
-  if (refreshingSince && Date.now() - refreshingSince < 15000) {
+  if (refreshing) {
     updated.textContent = "Refreshing…";
     return;
   }
   if (!freshest) {
+    delete updated.dataset.time;
+    updated.removeAttribute("title");
     updated.textContent = window.__last ? "No current readings" : "Waiting for readings…";
     return;
   }
   const age = Date.now() - freshest;
-  updated.textContent = `Updated ${formatAgo(freshest)}`;
-  updated.title = new Date(freshest).toLocaleString();
+  const text = `Updated ${formatAgo(freshest)}`;
+  if (updated.textContent !== text) updated.textContent = text;
+  if (updated.dataset.time !== String(freshest)) {
+    updated.dataset.time = String(freshest);
+    updated.title = new Date(freshest).toLocaleString();
+  }
   updated.classList.toggle("warn", age > 30 * 60000);
 }
 
@@ -289,8 +311,31 @@ function creditsHtml(w) {
   return `<div class="credits banked"><div class="banked-head">${escapeHtml(w.label)}${shared ? ` <span class="banked-title">· ${escapeHtml(shared)}</span>` : ""}</div><ul class="banked-list">${rows.join("")}</ul></div>`;
 }
 
+// A chip opens the same panel as the tray and points to the matching card.
+let highlightedCard = null;
+let highlightTimer;
+window.usage.onFocusCard((id) => {
+  requestAnimationFrame(() => {
+    const target = id === "sessions" ? document.getElementById("sessions")
+      : [...body.querySelectorAll(".provider")].find((card) => card.dataset.id === id);
+    if (!target || target.hidden) return;
+    clearTimeout(highlightTimer);
+    root.querySelector(".from-chip")?.classList.remove("from-chip");
+    highlightedCard = id;
+    target.classList.add("from-chip");
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "nearest" });
+    highlightTimer = setTimeout(() => {
+      highlightedCard = null;
+      root.querySelector(".from-chip")?.classList.remove("from-chip");
+    }, 2200);
+  });
+});
+
+let lastCards = "";
 function render(snapshot) {
-  if (document.activeElement?.classList?.contains("account-pick")) {
+  const picker = document.activeElement;
+  if (picker?.classList?.contains("account-pick") && enabled[picker.dataset.tool] !== false) {
     pendingSnapshot = snapshot;
     return;
   }
@@ -300,18 +345,25 @@ function render(snapshot) {
   const visible = (snapshot.providers || []).filter((p) => p.id === "x_subscription"
     ? !["grok", "cursor"].every((id) => (display.hidden || []).includes(id)) : !(display.hidden || []).includes(p.id))
     .sort((a, b) => (display.order || []).indexOf(a.id === "x_subscription" ? "grok" : a.id) - (display.order || []).indexOf(b.id === "x_subscription" ? "grok" : b.id));
+  details.hidden = !visible.length;
   const overview = UsageOverview.summarize(visible, alertThreshold);
+  if (display.riskFirst && overview.attention) {
+    const risk = new Set(overview.atRisk);
+    visible.sort((a, b) => Number(risk.has(b.display_name)) - Number(risk.has(a.display_name)));
+  }
   document.getElementById("overviewReporting").textContent = `${overview.reporting} of ${visible.length}`;
   document.getElementById("overviewReportingSub").textContent = !visible.length ? "No plans shown"
     : overview.unavailable ? `${overview.unavailable} not current` : "All current";
   const attention = document.getElementById("overviewAttention");
   attention.textContent = overview.attention ? `${overview.attention} at risk` : overview.reporting ? "None" : "No current data";
   attention.classList.toggle("at-risk", overview.attention > 0);
+  attention.parentElement.classList.toggle("needs-action", overview.attention > 0);
   attention.classList.toggle("calm", !overview.attention && overview.reporting > 0);
+  document.getElementById("overviewAttentionSub").title = overview.atRisk.join(", ");
   document.getElementById("overviewAttentionSub").textContent = overview.attention ? names(overview.atRisk)
     : overview.reporting ? `All below ${alertThreshold}%` : "";
   const coverage = document.getElementById("overviewCoverage");
-  coverage.textContent = overview.unavailable ? `${overview.unavailable} unavailable or cached` : visible.length ? "All readings current" : "";
+  coverage.textContent = overview.unavailable ? `${overview.unavailable} unavailable or cached` : visible.length ? `Alert at ${alertThreshold}%` : "";
   coverage.classList.toggle("warn", overview.unavailable > 0);
   const reset = document.getElementById("overviewReset");
   reset.dataset.reset = overview.nextReset ? new Date(overview.nextReset.at).toISOString() : "";
@@ -328,15 +380,22 @@ function render(snapshot) {
   if (!visible.length) {
     parts.push((snapshot.providers || []).length
       ? `<div class="empty-card">All plans are hidden. Choose which to show in Settings → Appearance.</div>`
-      : `<div class="empty-card">No plan meters yet. Sign in to Claude Code, Codex, Gemini, Grok, Cursor or GitHub Copilot on this computer and they appear here.</div>`);
+      : UsageModels.PROVIDERS.every((p) => enabled[p.id] === false)
+        ? '<div class="empty-card">All plan meters are off. Enable a tool in Settings → Providers.</div>'
+        : '<div class="empty-card">No plan meters yet. Install a selected tool and sign in to see its usage.</div>');
   }
   for (const p of visible) {
     const hint = statusText(p);
     const state = p.status?.state;
     const stale = state === "stale";
     const age = stale && Number.isFinite(p.status.age_secs) ? ` · saved ${formatAgo(Date.now() - p.status.age_secs * 1000)}` : "";
-    parts.push(`<section class="provider accent-${escapeHtml(p.id)}" data-id="${escapeHtml(p.id)}" role="button" tabindex="0" aria-label="Open ${escapeHtml(p.display_name)} usage page" title="Open the ${escapeHtml(p.display_name)} usage page">
-      <div class="p-head"><span class="p-name">${mark(p.id)}<span>${escapeHtml(p.display_name)}</span></span><span class="p-meta"><span class="p-plan">${escapeHtml(p.plan || "")}</span>${stale ? `<span class="pill warn" title="The last reading failed; showing saved readings${escapeHtml(age)}">stale</span>` : ""}</span></div>`);
+    const priority = state === "ok" && overview.atRisk.includes(p.display_name);
+    parts.push(`<section class="provider accent-${escapeHtml(p.id)}${priority ? " at-risk" : ""}${stale ? " cached" : ""}" data-id="${escapeHtml(p.id)}" role="button" tabindex="0" aria-label="Open ${escapeHtml(p.display_name)} usage page" title="Open the ${escapeHtml(p.display_name)} usage page">
+      <div class="p-head"><span class="p-name"><span class="tool-symbol">${mark(p.id)}</span><span>${escapeHtml(p.display_name)}</span></span><span class="p-meta"><span class="p-plan" title="${escapeHtml(p.plan || "")}">${escapeHtml(p.plan || "")}</span>${stale ? `<span class="pill warn" title="The last reading failed; showing saved readings${escapeHtml(age)}">stale</span>` : ""}</span></div>`);
+    const fetched = Date.parse(p.fetched_at);
+    if (Number.isFinite(fetched) && (stale || state === "ok")) {
+      parts.push(`<div class="read-time${stale || Date.now() - fetched >= 120000 ? " delayed" : ""}">${stale ? "Saved" : "Updated"} ${formatAgo(fetched)}</div>`);
+    }
     const menu = accountMenu(p);
     if (menu) parts.push(menu);
     else if (p.account) parts.push(`<div class="p-account">${escapeHtml(p.account)}</div>`);
@@ -356,7 +415,7 @@ function render(snapshot) {
         const width = Number.isFinite(w.used_pct) ? Math.max(0, Math.min(100, w.used_pct)) : 0;
         const color = alerting(w) ? "red" : "green";
         const when = formatWhen(w.resets_at);
-        parts.push(`<div class="row${alert}">
+        parts.push(`<div class="row${alert}${width === 100 ? " exhausted" : ""}">
           <span class="row-label" title="${escapeHtml(flyoutLabel(w))}">${escapeHtml(flyoutLabel(w))}</span>
           <div class="meter" role="progressbar" aria-label="${escapeHtml(flyoutLabel(w))} usage" aria-valuemin="0" aria-valuemax="100" ${Number.isFinite(w.used_pct) ? `aria-valuenow="${width}" aria-valuetext="${escapeHtml(pct)} used"` : 'aria-valuetext="Usage unavailable"'}><div class="fill ${color}" data-width="${width}"></div></div>
           <span class="pct">${pct}</span>
@@ -373,11 +432,15 @@ function render(snapshot) {
     }
     parts.push("</section>");
   }
-  body.innerHTML = parts.join("");
+  const html = parts.join("");
+  if (html === lastCards) return;
+  lastCards = html;
+  body.innerHTML = html;
   body.querySelectorAll(".fill[data-width]").forEach((el) => {
     el.style.width = `${Number(el.dataset.width) || 0}%`;
   });
   body.querySelectorAll(".provider").forEach((el) => {
+    if (el.dataset.id === highlightedCard) el.classList.add("from-chip");
     el.addEventListener("click", () => window.usage.openUsage(el.dataset.id));
     el.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
@@ -839,7 +902,8 @@ setInterval(() => {
     return;
   }
   document.querySelectorAll("[data-reset]").forEach((el) => {
-    el.textContent = formatEta(el.dataset.reset) || (el.id === "overviewReset" ? "Not reported" : "");
+    const text = formatEta(el.dataset.reset) || (el.id === "overviewReset" ? "Not reported" : "");
+    if (el.textContent !== text) el.textContent = text;
   });
   renderUpdated();
 }, 1000);

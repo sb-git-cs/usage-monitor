@@ -46,7 +46,8 @@ function harness(t, extra = {}) {
     electron, "./config": { ...config, save: () => true }, "./poller": {}, "./alerts": {}, "./taskbarLayout": {}, "./accounts": accounts,
     "./autostart": { apply: (on) => on }, "./updater": { getState: () => null }, "./log": { install() {} },
     "./paths": { cliOnPath: () => false, cacheDir: () => folder },
-  }, ["applySettings", "settingsView", "prefs", "present", "getLatest: () => latest", "getSessions: () => latestSessions",
+    ...extra.mocks,
+  }, ["applySettings", "phoneTokens", "settingsView", "prefs", "present", "getLatest: () => latest", "getSessions: () => latestSessions",
     "setState: (s) => { if ('cfg' in s) cfg = s.cfg; if ('latest' in s) latest = s.latest; if ('poll' in s) poll = s.poll; if ('sessionWatch' in s) sessionWatch = s.sessionWatch; }"]);
   for (const [name, existing] of signals) for (const l of process.listeners(name)) if (!existing.has(l)) process.removeListener(name, l);
   const cfg = config.normalize(extra.config || {});
@@ -60,6 +61,25 @@ function harness(t, extra = {}) {
   });
   return { api, cfg, calls };
 }
+
+test("phone direct reading skips disabled tools and rechecks before returning a slow response", async (t) => {
+  const calls = [];
+  let finish;
+  const slow = new Promise((resolve) => { finish = resolve; });
+  const mocks = Object.fromEntries(["claude", "codex", "grok", "cursor", "gemini"].map((id) =>
+    ["./adapters/" + id, { linkToken: async () => {
+      calls.push(id);
+      if (id === "claude") await slow;
+      return { access_token: "synthetic" };
+    } }]));
+  const { api, cfg } = harness(t, { mocks, config: { providers_enabled: { gemini: false, grok: false, cursor: false } } });
+  const result = api.phoneTokens();
+  await Promise.resolve();
+  assert.deepEqual(calls, ["claude", "codex"]);
+  cfg.providers_enabled.codex = false;
+  finish();
+  assert.deepEqual(Object.keys(await result), ["claude"]);
+});
 
 test("switching a provider off drops its reading, sessions and account row at once; on shows a placeholder and polls", (t) => {
   const { api, cfg, calls } = harness(t);
@@ -161,10 +181,23 @@ test("the sessions watcher leaves a switched-off tool out of its sessions and it
     view = await w.scan();
     assert.deepEqual(view.sessions, []);
     assert.deepEqual(view.recent.map((r) => r.tool), ["claude"]);
-    assert.equal(recorded.at(-1).some((s) => s.tool === "gemini"), true, "the log keeps recording the tool that is off");
+    assert.equal(recorded.at(-1).some((s) => s.tool === "gemini"), false, "the disabled tool is no longer recorded");
   } finally {
     fs.rmSync(none, { recursive: true, force: true });
   }
+});
+
+test("disabled transcript and session stores never resolve their directories", async () => {
+  const calls = [];
+  const dir = () => { calls.push(1); throw Error("disabled"); };
+  const roots = { claudeDir: dir, codexDir: dir, geminiDir: dir, grokDir: dir, cursorDir: dir, copilotDir: dir };
+  const { createRecordReader } = require("../src/session-records");
+  const { createSessionFiles } = require("../src/session-files");
+  assert.deepEqual(createRecordReader(roots).read(() => false), []);
+  const files = createSessionFiles(roots);
+  const enabled = Object.fromEntries(IDS.map((id) => [id, false]));
+  assert.deepEqual((await files.scan({ enabled })).sessions, []);
+  assert.deepEqual(calls, []);
 });
 
 test("accounts.refresh reads no files of a tool that is switched off", async () => {

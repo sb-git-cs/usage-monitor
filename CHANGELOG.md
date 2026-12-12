@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.19.0 — 2026-12-12
+
+- **Jump from a chip to its card.** Click a plan or the Sessions chip to open the panel with the matching card highlighted. Each plan chip has a bar for the percentage it displays. A corner flag warns when another quota window reaches the alert threshold, and a dashed outline marks a cached reading.
+- **See which plans need attention.** The panel shows the alert threshold, highlights plans at risk and makes usage and reset times easier to scan in both themes. Turn on **Show at-risk plans first** in Settings to move those cards to the top while keeping your chosen chip order.
+- **Find a session in Insights.** Search by title, folder, tool or model and sort by activity, tokens or estimated API cost. The table shows 25 sessions per page. Session CSV still includes every page for the selected model.
+- **Inspect usage history with the keyboard.** Use the arrow keys to move between readings and Home or End to reach the first or last one. The 24-hour view covers the rolling day up to now. Longer periods follow local calendar days.
+- **Less work on each refresh.** Insights skips transcript scans on tabs that do not use them. The app reads only the requested range of history and draws fewer points on dense charts while retaining the readings for inspection and export.
+
 ## 1.18.1 — 2026-12-08
 
 - **Grok Build 2.0 no longer stops the Grok meter.** Grok Build's "unified" release (2.0) signs in through Cursor and saves that login (`cursor::session`) in `~/.grok/auth.json` beside the xAI one. The meter took the newest login there, the Cursor one, which Grok's billing service refuses: the meter said "Run grok login (token expired)" and recorded no readings. It now reads with the xAI login only. When there is no xAI login, or it is refused, it reads the shared weekly pool through Cursor's usage service with the Cursor login. The Cursor login is no longer offered as a Grok account in Settings.

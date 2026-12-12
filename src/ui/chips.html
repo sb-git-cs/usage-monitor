@@ -5,14 +5,13 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'" />
   <link rel="stylesheet" href="shared.css" />
   <script src="../battery-model.js"></script>
-  <script src="battery-chart.js"></script>
 </head>
 <body>
   <div class="chips" id="bar">
     <div class="chip-grip" id="grip" title="Drag to move"></div>
     <div id="root"><div class="pct-icon gray loading-chip" title="Loading">loading…</div></div>
-    <div class="session-chip" id="sessionChip" hidden></div>
-    <div class="net-chip" id="net" hidden></div>
+    <button type="button" class="session-chip" id="sessionChip" hidden></button>
+    <button type="button" class="net-chip" id="net" hidden></button>
     <button class="battery-chip" id="batteryChip" hidden type="button" aria-label="Battery details"><span id="batteryPct">BAT —</span><span id="batteryEta">Unavailable</span></button>
     <div class="system-chips" id="system" aria-label="System usage"></div>
   </div>

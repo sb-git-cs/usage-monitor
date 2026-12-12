@@ -22,7 +22,14 @@ let picked = "auto";
 let showEvents = false;
 let activeTab = "tokens";
 let tokenModel = "all";
+let plot = null;
 let hoverPoint = null;
+let sessionPage = 0;
+const PAGE_SIZE = 25;
+const clockTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const sessionTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const money = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 function node(tag, text, className) {
   const el = document.createElement(tag);
@@ -49,7 +56,7 @@ function message(result, done = "Saved.") {
 // Cost at API list prices: "—" when nothing in the row has a published price, * when part of it has none.
 function formatUsd(x) {
   if (!x || !Number.isFinite(x.cost) || !(x.priced || x.cost > 0)) return "—";
-  const text = x.cost > 0 && x.cost < 0.01 ? "<$0.01" : `$${x.cost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const text = x.cost > 0 && x.cost < 0.01 ? "<$0.01" : `$${money.format(x.cost)}`;
   return x.priced === false ? `${text}*` : text;
 }
 
@@ -61,6 +68,7 @@ function formatTokens(n) {
   return num.toLocaleString();
 }
 
+const plural = (n, label) => `${n.toLocaleString()} ${label}${n === 1 ? "" : "s"}`;
 const bytes = (n) => `${((Number(n) || 0) / 1e9).toFixed(2)} GB`;
 // As on the panel and chips: never 100% before the limit is reached.
 const shown = (used) => (used < 100 ? Math.min(99, Math.round(used)) : Math.round(used));
@@ -90,7 +98,7 @@ function dayKey(t) {
 }
 
 function dayLabel(key) {
-  return new Date(`${key}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return shortDate.format(new Date(`${key}T12:00:00`));
 }
 
 function byDay(points) {
@@ -120,8 +128,8 @@ function heat(used) {
 
 function latestUsed(series) {
   const last = series.points?.at(-1);
-  if (!last) return -1;
-  return Date.parse(last.reset) <= Date.now() ? 0 : last.used;
+  if (!last || series.current === false || Date.parse(last.reset) <= Date.now()) return -1;
+  return last.used;
 }
 
 // Fullest current window first; equal readings keep a stable order by name.
@@ -201,14 +209,16 @@ function chart(canvas, points) {
   if (!canvas) return;
   const rect = canvas.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
-  const displayWidth = Math.max(320, Math.round(rect.width || canvas.clientWidth || 600));
-  const displayHeight = 220;
+  const displayWidth = Math.round(rect.width || canvas.clientWidth || 600);
+  const displayHeight = Math.round(rect.height || 200);
 
-  canvas.width = displayWidth * dpr;
-  canvas.height = displayHeight * dpr;
-
+  if (canvas.width !== Math.round(displayWidth * dpr)) canvas.width = Math.round(displayWidth * dpr);
+  if (canvas.height !== Math.round(displayHeight * dpr)) canvas.height = Math.round(displayHeight * dpr);
   const c = canvas.getContext("2d");
-  c.scale(dpr, dpr);
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const kept = document.activeElement === canvas ? hoverPoint?.t : null;
+  hideReading();
+  plot = null;
 
   const style = getComputedStyle(document.body);
   const muted = style.getPropertyValue("--muted").trim() || "#94a3b8";
@@ -267,16 +277,18 @@ function chart(canvas, points) {
   }
 
   const from = points[0].t;
-  const span = Math.max(1, points.at(-1).t - from);
+  const span = points.at(-1).t - from;
   const xOf = (t) => (span ? left + ((t - from) / span) * (right - left) : (left + right) / 2);
 
+  plot = { points, from, span, left, right, top, bottom, xOf, yOf, displayWidth };
+  const line = ChartPoints.forPlot(points, (p) => xOf(p.t) * dpr, "used", displayWidth * dpr);
   // Gradient area under curve
   const grad = c.createLinearGradient(0, top, 0, bottom);
   grad.addColorStop(0, "rgba(56, 189, 248, 0.35)");
   grad.addColorStop(1, "rgba(56, 189, 248, 0.02)");
 
   c.beginPath();
-  points.forEach((p, i) => {
+  line.forEach((p, i) => {
     const x = xOf(p.t);
     const y = yOf(p.used);
     if (i === 0) c.moveTo(x, y);
@@ -290,7 +302,7 @@ function chart(canvas, points) {
 
   // Primary curve line
   c.beginPath();
-  points.forEach((p, i) => {
+  line.forEach((p, i) => {
     const x = xOf(p.t);
     const y = yOf(p.used);
     if (i === 0) c.moveTo(x, y);
@@ -310,29 +322,6 @@ function chart(canvas, points) {
     }
   }
 
-  // Hover crosshair and point
-  if (hoverPoint) {
-    const hx = xOf(hoverPoint.t);
-    const hy = yOf(hoverPoint.used);
-
-    c.strokeStyle = muted;
-    c.lineWidth = 1;
-    c.setLineDash([3, 3]);
-    c.beginPath();
-    c.moveTo(hx, top);
-    c.lineTo(hx, bottom);
-    c.stroke();
-    c.setLineDash([]);
-
-    c.fillStyle = "#ffffff";
-    c.beginPath();
-    c.arc(hx, hy, 5, 0, Math.PI * 2);
-    c.fill();
-    c.strokeStyle = accent;
-    c.lineWidth = 2.5;
-    c.stroke();
-  }
-
   // Time Axis Ticks
   c.fillStyle = muted;
   c.font = "10px 'Segoe UI', system-ui, sans-serif";
@@ -340,14 +329,16 @@ function chart(canvas, points) {
   c.textBaseline = "alphabetic";
 
   const ticks = [points[0], points[Math.floor((points.length - 1) / 2)], points.at(-1)];
+  const tickFormat = span < 86400000 && $("viewMode").value !== "daily" ? clockTime : shortDate;
   const seenLabels = new Set();
   for (const p of ticks) {
-    const label = new Date(p.t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    const label = tickFormat.format(p.t);
     if (seenLabels.has(label)) continue;
     seenLabels.add(label);
     const tx = Math.min(right - 24, Math.max(left + 24, xOf(p.t)));
     c.fillText(label, tx, displayHeight - 8);
   }
+  if (kept != null) showReading(ChartPoints.nearest(points, kept));
 }
 
 // ---------------- TAB SWITCHING ----------------
@@ -356,6 +347,7 @@ function setupTabs() {
   tabs.forEach((tab) => {
     tab.onclick = () => {
       const target = tab.dataset.tab;
+      if (activeTab === "usage") { hideReading(); plot = null; }
       activeTab = target;
       tabs.forEach((t) => {
         const isMatch = t.dataset.tab === target;
@@ -365,33 +357,35 @@ function setupTabs() {
       document.querySelectorAll(".tab-panel").forEach((panel) => {
         panel.classList.toggle("active", panel.id === `tab-${target}`);
       });
-      if (state && target === "usage") {
-        setTimeout(() => renderHistory(state), 20);
-      }
+      state = null;
+      hoverPoint = null;
+      load();
     };
   });
 }
 
 // ---------------- RENDERERS ----------------
 function renderHealthHero(health) {
-  const score = health?.score ?? 100;
-  const grade = health?.grade || "A";
-  const label = health?.label || "Good";
+  const score = health?.score;
+  const known = Number.isFinite(score);
+  const grade = known ? health.grade || "A" : "unknown";
+  const label = known ? health.label : "No current readings";
 
   const badge = $("globalHealthBadge");
   if (badge) {
     badge.className = `health-pill grade-${grade.toLowerCase()}`;
-    badge.querySelector(".status-dot").className = `status-dot${score < 50 ? " critical" : score < 75 ? " warning" : ""}`;
-    $("healthScoreText").textContent = `Quota health: ${label} · ${score}`;
+    badge.querySelector(".status-dot").className = `status-dot${!known ? " unknown" : score < 50 ? " critical" : score < 75 ? " warning" : ""}`;
+    $("healthScoreText").textContent = known ? `Quota health: ${label} · ${score}` : label;
   }
 
+  if (activeTab !== "overview") return;
   if ($("heroHealthGrade")) {
-    $("heroHealthGrade").textContent = `Grade ${grade}`;
+    $("heroHealthGrade").textContent = known ? `Grade ${grade}` : "Waiting";
     $("heroHealthGrade").className = `grade-badge grade-${grade.toLowerCase()}`;
   }
-  if ($("heroHealthScore")) $("heroHealthScore").textContent = String(score);
+  if ($("heroHealthScore")) $("heroHealthScore").textContent = known ? String(score) : "—";
   if ($("heroHealthDesc")) {
-    const desc = score >= 90
+    const desc = !known ? "Waiting for a current plan reading." : score >= 90
       ? "All monitored quota windows are operating comfortably within scheduled reset allowances."
       : score >= 75
       ? "Most windows are sustainable, but one or more are experiencing elevated usage."
@@ -415,19 +409,18 @@ function renderHealthHero(health) {
 }
 
 function renderSummary(s) {
-  const ranked = rankSeries(s.series);
+  const ranked = rankSeries(s.series).filter((row) => latestUsed(row) >= 0);
   const top = ranked[0];
   const burns = [...(s.burn || [])].sort((a, b) => b.burn_rate - a.burn_rate);
   const resets = ranked.map((series) => resetAt(series.points?.at(-1))).filter(Boolean).sort((a, b) => a - b);
 
-  let paceText = "Steady";
-  let paceSub = "No window is rising";
+  let paceText = burns.length ? "Steady" : "—";
+  let paceSub = burns.length ? "No window is rising" : "Waiting for readings";
   if (burns[0]?.burn_rate > 0.5) {
     paceText = formatBurn(burns[0].burn_rate);
     paceSub = `Fastest: ${names[burns[0].provider] || burns[0].provider} · ${burns[0].label}`;
   }
-  const days = Number($("period")?.value || 7);
-  const periodEvents = (s.events || []).filter((e) => Date.now() - e.at <= days * 86400000);
+  const periodEvents = s.events || [];
 
   const tokenSummary = s.tokens?.summary;
   const tokenFormatted = tokenSummary?.total ? formatTokens(tokenSummary.total) : "No data";
@@ -439,7 +432,7 @@ function renderSummary(s) {
   const summaryEl = $("summary");
   if (summaryEl) {
     summaryEl.replaceChildren(
-      fact("Fullest window", top ? `${shown(latestUsed(top))}%` : "No readings", top ? seriesName(top, ranked) : "Nothing recorded yet"),
+      fact("Fullest window", top ? `${shown(latestUsed(top))}%` : "No readings", top ? seriesName(top, ranked) : "No current window"),
       fact("Fastest pace", paceText, paceSub),
       fact("Next reset", nextResetText, nextResetSub),
       fact("Tokens", tokenFormatted, tokenSub),
@@ -466,13 +459,15 @@ function renderQuotaMatrix(s) {
     const w = burnMap.get(series.id);
     const last = series.points?.at(-1);
     const passed = Date.parse(last?.reset) <= Date.now();
-    const used = last && !passed ? shown(last.used) : 0;
-    const card = node("div", null, `quota-card ${heat(used)}`);
+    const available = latestUsed(series) >= 0;
+    const used = available ? shown(last.used) : 0;
+    const tone = available ? heat(used) : "unknown";
+    const card = node("div", null, `quota-card ${tone}`);
 
     const header = node("div", null, "quota-card-head");
     header.append(
       node("strong", seriesName(series, list), "quota-name"),
-      node("span", `${used}%`, `heat-badge ${heat(used)}`)
+      node("span", available ? `${used}%` : "—", `heat-badge ${tone}`)
     );
 
     const meter = node("div", null, "meter-bar");
@@ -482,9 +477,9 @@ function renderQuotaMatrix(s) {
 
     const footer = node("div", null, "quota-card-foot");
     const burnLabel = w ? `${formatBurn(w.burn_rate)}` : deltaText(series.points);
-    const resetInfo = passed ? `Reset · last read ${shown(last.used)}%` : resetAt(last) ? `Resets ${countdownLabel(resetAt(last))}` : "Reset time not reported";
+    const resetInfo = !available ? `Last read ${shown(last.used)}%` : resetAt(last) ? `Resets ${countdownLabel(resetAt(last))}` : "Reset time not reported";
     footer.append(
-      node("span", passed ? "Not read since the reset" : `Pace: ${burnLabel || "flat"}`, "quota-foot-item"),
+      node("span", passed ? "Not read since the reset" : !available ? "No current reading" : `Pace: ${burnLabel || "flat"}`, "quota-foot-item"),
       node("span", resetInfo, "quota-foot-item")
     );
 
@@ -512,12 +507,13 @@ function renderHistory(s) {
   const daily = $("viewMode")?.value === "daily";
 
   if ($("trendTitle")) $("trendTitle").textContent = focus ? seriesName(focus, ranked) : "Usage";
+  const current = focus && latestUsed(focus) >= 0 ? focus.points.at(-1) : null;
   const meta = [
     daily ? "Highest reading each day" : "Every reading",
-    points.length ? `${shown(points.at(-1).used)}% current` : "",
-    deltaText(points),
-    untilFull(points),
-    resetAt(points.at(-1)) ? `resets ${resetLabel(resetAt(points.at(-1)))}` : "",
+    current ? `${shown(current.used)}% current` : points.length ? "No current reading" : "",
+    deltaText(focus?.points || []),
+    current ? untilFull(focus.points) : "",
+    resetAt(current) ? `resets ${resetLabel(resetAt(current))}` : "",
   ].filter(Boolean);
   if ($("trendMeta")) $("trendMeta").textContent = meta.join(" · ");
 
@@ -551,7 +547,7 @@ function renderHistory(s) {
       const last = series.points?.at(-1);
       const usedPct = last ? shown(last.used) : 0;
       const who = node("span", seriesName(series, ranked), "who");
-      const pill = node("span", `${usedPct}%`, `heat ${heat(usedPct)}`);
+      const pill = node("span", latestUsed(series) < 0 ? `Last ${usedPct}%` : `${usedPct}%`, `heat ${heat(usedPct)}`);
       const info = [deltaText(series.points), resetAt(last) ? `resets ${resetLabel(resetAt(last))}` : ""].filter(Boolean).join(" · ");
       const metaEl = node("span", info, "row-meta");
 
@@ -601,7 +597,9 @@ function renderPeakHours(s) {
 function renderBurnAnalysis(s) {
   const burnList = s.burn || [];
   const paceCards = $("burnPaceCards");
-  if (paceCards) {
+  if (paceCards && !burnList.length) {
+    paceCards.replaceChildren(node("p", "Waiting for current readings.", "fine"));
+  } else if (paceCards) {
     paceCards.replaceChildren();
     const highestBurn = [...burnList].sort((a, b) => b.burn_rate - a.burn_rate)[0];
     const atRiskCount = burnList.filter((w) => w.will_exhaust || w.status === "exhausted").length;
@@ -663,17 +661,22 @@ function renderBurnAnalysis(s) {
 function renderTokenIntelligence(allTokens) {
   const select = $("tokenModel");
   const models = allTokens?.by_model || [];
-  if (select && document.activeElement !== select) {
+  if (select && (document.activeElement !== select || !models.some((m) => m.id === tokenModel))) {
     select.replaceChildren(new Option("All models", "all"), ...models.map((m) => new Option(`${names[m.provider] || m.provider || ""} · ${m.model}`, m.id)));
     if (!models.some((m) => m.id === tokenModel)) tokenModel = "all";
     select.value = tokenModel;
   }
   const selected = models.find((m) => m.id === tokenModel);
-  const tokens = selected ? { ...allTokens, by_model: [{ ...selected, pct: 100 }], daily: selected.daily,
+  const tokens = selected ? { ...allTokens, by_model: [{ ...selected, pct: 100 }],
+    daily: (allTokens.daily || selected.daily).map((d) => selected.daily.find((v) => v.date === d.date) ||
+      { date: d.date, label: d.label, total: 0, turns: 0 }),
     summary: { ...selected, cache_efficiency_pct: selected.input + selected.cache_read + selected.cache_write > 0
       ? Math.round(selected.cache_read / (selected.input + selected.cache_read + selected.cache_write) * 1000) / 10 : 0,
       avg_turn_tokens: selected.turns ? Math.round(selected.total / selected.turns) : 0 } } : allTokens;
-  if ($("modelCoverage")) $("modelCoverage").textContent = "From local Claude Code and Codex transcripts. Other tools don't keep token logs; their quota percentages are under History."
+  const sources = allTokens?.coverage?.providers || ["claude", "codex"];
+  if ($("modelCoverage")) $("modelCoverage").textContent = !allTokens ? "Could not read token usage. Try refreshing." : (sources.length
+    ? `From local ${sources.map((id) => names[id]).join(" and ")} transcripts. Other plan readings are under History.`
+    : "Enable Claude Code or Codex in Settings to see model usage.")
     + (allTokens?.coverage?.skipped_files || allTokens?.coverage?.truncated ? " Coverage is partial: oversized, unreadable or excess logs were excluded." : "");
   const rows = $("modelUsageRows");
   if (rows) {
@@ -684,21 +687,22 @@ function renderTokenIntelligence(allTokens) {
         row.append(node("td", typeof text === "number" ? text.toLocaleString() : text));
       rows.append(row);
     }
-    if (!rows.children.length) { const row = node("tr"), cell = node("td", "No model usage observed in this period.", "empty-cell"); cell.colSpan = 10; row.append(cell); rows.append(row); }
+    if (!rows.children.length) { const row = node("tr"), cell = node("td", allTokens ? "No model usage observed in this period." : "Model usage unavailable.", "empty-cell"); cell.colSpan = 10; row.append(cell); rows.append(row); }
   }
   const kpiGrid = $("tokenKpiGrid");
   if (kpiGrid) {
     kpiGrid.replaceChildren();
-    const sm = tokens?.summary || { total: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, turns: 0, cache_efficiency_pct: 0, avg_turn_tokens: 0 };
-    kpiGrid.append(
-      fact("Total tokens", formatTokens(sm.total), `${sm.turns.toLocaleString()} model responses`),
+    const sm = tokens?.summary;
+    if (sm && sm.total > 0) kpiGrid.append(
+      fact("Total tokens", formatTokens(sm.total), plural(sm.turns, "model response")),
+      fact("API-equivalent cost", formatUsd(sm), "At API list prices" +
+        (sm.unpriced ? ` · ${formatTokens(sm.unpriced)} tokens without a price` : "")),
+      fact("Sessions", (sm.sessions || 0).toLocaleString(), sm.sessions ? `${formatTokens(Math.round(sm.total / sm.sessions))} tokens per session` : ""),
       fact("Read from cache", `${sm.cache_efficiency_pct}%`, `${formatTokens(sm.cache_read)} of the prompt tokens`),
       fact("Prompt / output", `${formatTokens(sm.input + sm.cache_read + sm.cache_write)} / ${formatTokens(sm.output)}`, "Prompt includes cached tokens"),
       fact("Reasoning", formatTokens(sm.reasoning), "Counted within output"),
       fact("Per response", sm.avg_turn_tokens.toLocaleString(), "Average tokens"),
       fact("Written to cache", formatTokens(sm.cache_write), "Prompt tokens stored for reuse"),
-      fact("API-equivalent cost", formatUsd(sm), `${(sm.sessions || 0).toLocaleString()} sessions · at list prices` +
-        (sm.unpriced ? ` · ${formatTokens(sm.unpriced)} tokens without a price` : ""))
     );
   }
 
@@ -711,10 +715,10 @@ function renderTokenIntelligence(allTokens) {
       modelList.append(node("p", "No token data recorded for models in this period.", "empty-state"));
     } else {
       for (const m of models) {
-        const row = node("div", null, "model-row");
-        const head = node("div", null, "model-row-head");
+        const row = node("div", null, "model-bar-row");
+        const head = node("div", null, "model-bar-head");
         head.append(node("strong", m.model), node("span", `${formatTokens(m.total)} (${m.pct}%)`));
-        const barWrap = node("div", null, "model-bar-wrap");
+        const barWrap = node("div", null, "model-bar-track");
         const barFill = node("div", null, "model-bar-fill");
         barFill.style.width = `${Math.min(100, m.pct)}%`;
         barWrap.append(barFill);
@@ -756,6 +760,7 @@ function renderTokenIntelligence(allTokens) {
   const dailyBars = $("dailyTokenBars");
   if (dailyBars) {
     dailyBars.replaceChildren();
+    $("dailyDetail").textContent = "Local calendar days in this period.";
     const days = tokens?.daily || [];
     if (!days.length) {
       dailyBars.append(node("p", "No daily token records available.", "empty-state"));
@@ -766,10 +771,15 @@ function renderTokenIntelligence(allTokens) {
         const col = node("div", null, "daily-col");
         const barWrap = node("div", null, "daily-bar-wrap");
         const bar = node("div", null, "daily-bar");
-        bar.style.height = `${Math.max(4, pct)}%`;
+        bar.style.height = d.total ? `${Math.max(1, pct)}%` : "0";
+        bar.hidden = !d.total;
         barWrap.append(bar);
         const label = node("span", d.label || d.date.slice(5), "daily-label");
-        col.title = `${d.date}: ${formatTokens(d.total)} tokens (${d.turns} turns)`;
+        col.title = `${d.date} · ${plural(d.total, "token")} · ${plural(d.turns, "response")}`;
+        col.setAttribute("aria-label", col.title);
+        col.tabIndex = 0;
+        col.onmouseenter = col.onfocus = () => { $("dailyDetail").textContent = col.title; };
+        if (d === days.at(-1)) $("dailyDetail").textContent = col.title;
         col.append(barWrap, label);
         dailyBars.append(col);
       }
@@ -830,7 +840,7 @@ function renderNetworkBudget(s) {
     for (const [label, amount] of [
       ["Recorded this cycle", bytes(s.budget.used)],
       ["Allowance", s.budget.limit ? bytes(s.budget.limit) : "Not set"],
-      ["Projected for the cycle", s.budget.projected == null ? "Needs 24 hours of traffic" : bytes(s.budget.projected)],
+      ["Projected for the cycle", s.budget.projected == null ? "Needs 24 hours of capture" : bytes(s.budget.projected)],
     ]) {
       const item = fact(label, amount);
       stats.append(item);
@@ -856,7 +866,7 @@ function renderNetworkBudget(s) {
   }
 
   if ($("budgetNote")) {
-    $("budgetNote").textContent = `Billing cycle: ${new Date(s.budget.start).toLocaleDateString()} – ${new Date(s.budget.end).toLocaleDateString()}. Monitoring began ${new Date(s.budget.observedSince).toLocaleDateString()}.`;
+    $("budgetNote").textContent = `Billing cycle: ${new Date(s.budget.start).toLocaleDateString()} – ${new Date(s.budget.end).toLocaleDateString()}. Captured ${((s.budget.capturedMs || 0) / 3600000).toFixed(1)} hours this cycle. Recording gaps are excluded.`;
   }
 }
 
@@ -889,7 +899,7 @@ function renderDiagnostics(s) {
 }
 
 function render(s) {
-  renderBattery(s.battery);
+  if (s.tokensUnchanged) s.tokens = state.tokens;
   state = s;
   const light = s.display.theme === "light" || (s.display.theme === "system" && !s.dark);
   document.body.classList.toggle("light", light);
@@ -898,16 +908,17 @@ function render(s) {
   document.body.style.fontSize = `${14 * scale / 100}px`;
 
   renderHealthHero(s.health);
-  renderSummary(s);
-  renderQuotaMatrix(s);
-  renderHistory(s);
-  renderBurnAnalysis(s);
-  renderTokenIntelligence(s.tokens);
-  renderSessionUsage(s);
-  renderRecentSessions(s.recent_sessions);
-  renderNetworkBudget(s);
-  renderEvents(s.events);
-  renderDiagnostics(s);
+  switch (activeTab) {
+    case "overview": renderSummary(s); renderQuotaMatrix(s); break;
+    case "usage": renderHistory(s); break;
+    case "burn": renderBurnAnalysis(s); break;
+    case "tokens": if (!s.tokensUnchanged) renderTokenIntelligence(s.tokens); break;
+    case "sessions": renderSessionUsage(s); renderRecentSessions(s.recent_sessions); break;
+    case "battery": renderBattery(s.battery); break;
+    case "network": renderNetworkBudget(s); break;
+    case "alerts": renderEvents(s.events); break;
+    case "diagnostics": renderDiagnostics(s); break;
+  }
 
   if ($("snoozeState")) {
     $("snoozeState").textContent = s.snooze_until > Date.now()
@@ -917,71 +928,86 @@ function render(s) {
 }
 
 // ---------------- CANVAS INTERACTION ----------------
+function hideReading() {
+  hoverPoint = null;
+  $("chartCursor").hidden = $("chartTooltip").hidden = true;
+}
+
+function showReading(index) {
+  const point = plot.points[index];
+  if (!point || point === hoverPoint) return;
+  hoverPoint = point;
+  plot.index = index;
+  const x = plot.xOf(point.t), y = plot.yOf(point.used);
+  const cursor = $("chartCursor"), tooltip = $("chartTooltip");
+  cursor.hidden = tooltip.hidden = false;
+  cursor.style.transform = `translateX(${x}px)`;
+  cursor.style.top = plot.top + "px";
+  cursor.style.height = (plot.bottom - plot.top) + "px";
+  cursor.style.setProperty("--point-y", (y - plot.top) + "px");
+  tooltip.style.left = Math.max(4, Math.min(plot.displayWidth - 148, x - 72)) + "px";
+  tooltip.style.top = (y < 66 ? y + 12 : y - 58) + "px";
+  tooltip.replaceChildren(node("strong", shown(point.used) + "%"),
+    " · " + clockTime.format(point.t), node("br"), shortDate.format(point.t));
+}
+
 function setupCanvasInteractions() {
   const canvas = $("trend");
-  const tooltip = $("chartTooltip");
-  if (!canvas || !tooltip) return;
-
   canvas.onmousemove = (e) => {
-    if (!state) return;
-    const ranked = rankSeries(state.series);
-    const focus = (picked === "auto" ? ranked[0] : ranked.find((series) => series.id === picked)) || null;
-    const points = focus ? plotted(focus) : [];
-    if (!points.length) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left;
-    const left = 48;
-    const right = rect.width - 16;
-    const span = Math.max(1, points.at(-1).t - points[0].t);
-
-    const from = points[0].t;
-    let closest = points[0];
-    let minDist = Infinity;
-
-    for (const p of points) {
-      const px = left + ((p.t - from) / span) * (right - left);
-      const dist = Math.abs(px - mouseX);
-      if (dist < minDist) {
-        minDist = dist;
-        closest = p;
-      }
-    }
-
-    hoverPoint = closest;
-    chart(canvas, points);
-
-    tooltip.hidden = false;
-    tooltip.style.left = `${Math.min(rect.width - 140, Math.max(10, mouseX - 60))}px`;
-    tooltip.style.top = `${Math.max(10, e.clientY - rect.top - 50)}px`;
-    tooltip.innerHTML = `<strong>${shown(closest.used)}%</strong> · ${new Date(closest.t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}<br><span class="fine">${new Date(closest.t).toLocaleDateString([], { month: "short", day: "numeric" })}</span>`;
+    if (!plot || !state) return;
+    const x = e.clientX - canvas.getBoundingClientRect().left;
+    const time = plot.from + (x - plot.left) / (plot.right - plot.left) * plot.span;
+    showReading(ChartPoints.nearest(plot.points, time));
   };
-
-  canvas.onmouseleave = () => {
-    hoverPoint = null;
-    tooltip.hidden = true;
-    if (state) {
-      const ranked = rankSeries(state.series);
-      const focus = (picked === "auto" ? ranked[0] : ranked.find((series) => series.id === picked)) || null;
-      chart(canvas, focus ? plotted(focus) : []);
-    }
+  canvas.onmouseleave = canvas.onblur = hideReading;
+  canvas.onkeydown = (e) => {
+    if (!plot) return;
+    if (e.key === "Escape") return hideReading();
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    const last = plot.points.length - 1;
+    const index = hoverPoint ? plot.index : last;
+    showReading(e.key === "Home" ? 0 : e.key === "End" ? last
+      : Math.min(last, Math.max(0, index + (e.key === "ArrowLeft" ? -1 : 1))));
   };
+  new ResizeObserver(() => {
+    if (plot && activeTab === "usage" && canvas.clientWidth && plot.displayWidth !== canvas.clientWidth)
+      chart(canvas, plot.points);
+  }).observe(canvas);
 }
 
 // ---------------- LOAD & EVENT BINDINGS ----------------
+let requestId = 0;
 async function load() {
+  const id = ++requestId;
+  const panel = $("tab-" + activeTab);
+  if (!state) panel.setAttribute("aria-busy", "true");
   try {
-    const s = await api.get(Number($("period")?.value || 7));
-    if (s) render(s);
+    const s = await api.get(Number($("period")?.value || 7), activeTab, state?.tokenRevision || state?.battery?.revision);
+    if (s && id === requestId) {
+      panel.removeAttribute("aria-busy");
+      document.body.classList.remove("refreshing-providers");
+      render(s);
+    }
   } catch {
-    message({ error: "Could not refresh insights. Please try again." });
+    if (id === requestId) message({ error: "Could not refresh insights. Please try again." });
   }
 }
+
+api.onProviders(() => {
+  state = null;
+  tokenModel = "all";
+  sessionPage = 0;
+  $("sessionSearch").value = "";
+  picked = "auto";
+  document.body.classList.add("refreshing-providers");
+  load();
+});
 
 setupTabs();
 setupCanvasInteractions();
 
-if ($("period")) $("period").onchange = load;
+if ($("period")) $("period").onchange = () => { state = null; sessionPage = 0; plot = null; hideReading(); load(); };
 if ($("model")) $("model").onchange = () => { picked = $("model").value; if (state) renderHistory(state); };
 if ($("viewMode")) $("viewMode").onchange = () => { if (state) renderHistory(state); };
 
@@ -1012,7 +1038,6 @@ if ($("json")) $("json").onclick = async () => message(await api.export("json", 
 if ($("reportExport")) $("reportExport").onclick = async () => message(await api.export("report", Number($("period")?.value || 7)), "Report saved.");
 if ($("support")) $("support").onclick = async () => message(await api.export("diagnostics", Number($("period")?.value || 7)), "Support report saved.");
 
-load();
 setInterval(() => {
   if (!document.hidden && !document.querySelector("form:focus-within")) load();
 }, 10000);
@@ -1021,6 +1046,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) load
 function renderBattery(view) {
   const r = view?.latest;
   $("batterySummary").textContent = `${r?.percent != null ? Math.round(r.percent) + "% · " : ""}${BatteryModel.label(r)}${r ? " · Updated " + new Date(r.t).toLocaleString() : ""}${view?.error ? " · History could not be saved" : ""}`;
+  if (view?.unchanged) return;
   drawBatteryChart($("batteryChart"), view?.points, $("batteryPoint"));
   const list = $("batterySessions");
   list.replaceChildren();
@@ -1034,17 +1060,38 @@ $("batteryClear").onclick = async () => {
 };
 const selectBattery = (tab) => { if (tab === "battery") document.querySelector('[data-tab="battery"]')?.click(); };
 api.onTab(selectBattery);
-selectBattery(new URLSearchParams(location.search).get("tab"));
+if (new URLSearchParams(location.search).get("tab") === "battery") selectBattery("battery");
+else load();
 
 function renderSessionUsage(s) {
-  const active = $("activeSessions"), rows = $("sessionUsageRows");
-  active.replaceChildren(); rows.replaceChildren();
+  const active = $("activeSessions");
+  active.replaceChildren();
   for (const session of s.active_sessions || []) active.append(node("p", `${session.label || names[session.tool] || session.tool} · ${session.name || session.label || "Session"} · ${session.state || "Unknown"}`, "battery-session"));
   if (!active.children.length) active.append(node("p", "No running coding sessions.", "fine"));
-  // Each session by its title and folder, and each model's tokens and cost within it.
-  const sessions = s.tokens?.by_session || [];
-  const when = (t) => (Number.isFinite(t) ? new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—");
-  for (const session of sessions) {
+  if (!s.tokensUnchanged) renderSessionPage(s.tokens);
+}
+
+function renderSessionPage(tokens) {
+  const rows = $("sessionUsageRows");
+  const sessions = tokens?.by_session || [];
+  const query = $("sessionSearch").value.trim().toLowerCase();
+  const order = $("sessionOrder").value;
+  const filtered = query ? sessions.filter((s) =>
+    [s.title, s.folder, s.cwd, s.provider, names[s.provider], s.id, ...s.models.map((m) => m.model)]
+      .some((value) => value?.toLowerCase().includes(query))) : sessions;
+  // The scanner returns newest first. Keep its order intact for later searches.
+  const sorted = order === "last" ? filtered : [...filtered].sort((a, b) =>
+    b[order] - a[order] || b.last - a.last);
+  sessionPage = Math.max(0, Math.min(sessionPage, Math.ceil(sorted.length / PAGE_SIZE) - 1));
+  const start = sessionPage * PAGE_SIZE;
+  const page = sorted.slice(start, start + PAGE_SIZE);
+  $("sessionPrev").disabled = !start;
+  $("sessionNext").disabled = start + page.length >= sorted.length;
+  $("sessionRange").textContent = sorted.length
+    ? `${start + 1}–${start + page.length} of ${sorted.length.toLocaleString()}` : "0 sessions";
+  const when = (t) => Number.isFinite(t) ? sessionTime.format(t) : "—";
+  const fragment = document.createDocumentFragment();
+  for (const session of page) {
     const row = node("tr");
     const name = node("td");
     name.append(node("div", session.title || `Session ${String(session.id).slice(0, 8)}`, "session-title"));
@@ -1054,19 +1101,41 @@ function renderSessionUsage(s) {
     name.append(where);
     const models = node("td");
     for (const m of session.models || []) models.append(node("div", `${m.model} · ${formatTokens(m.total)} · ${formatUsd(m)}`));
-    row.append(name, models, node("td", `${when(session.first)} – ${when(session.last)}`), node("td", formatTokens(session.total)), node("td", formatUsd(session)));
-    rows.append(row);
+    const total = node("td", formatTokens(session.total));
+    total.title = session.total.toLocaleString() + " tokens";
+    const duration = node("td", when(session.first));
+    if (session.first !== session.last) duration.append(node("div", "to " + when(session.last), "fine"));
+    row.append(name, models, duration, total, node("td", formatUsd(session)));
+    fragment.append(row);
   }
-  if (!rows.children.length) { const row = node("tr"), cell = node("td", "No session usage recorded in this period.", "empty-cell"); cell.colSpan = 5; row.append(cell); rows.append(row); }
+  if (!page.length) {
+    const row = node("tr");
+    const cell = node("td", !tokens ? "Could not read session usage. Try refreshing." :
+      sessions.length ? "No matching sessions." : "No session usage recorded in this period.", "empty-cell");
+    cell.colSpan = 5;
+    row.append(cell);
+    fragment.append(row);
+  }
+  rows.replaceChildren(fragment);
   const summary = $("sessionUsageSummary");
-  if (summary) {
-    const sm = s.tokens?.summary;
-    summary.textContent = sessions.length && sm
-      ? `${sessions.length.toLocaleString()} sessions · ${formatTokens(sm.total)} tokens · ${formatUsd(sm)} at API list prices` +
-        (s.tokens.pricing?.checked ? ` (prices checked ${s.tokens.pricing.checked})` : "")
-      : "";
+  const sm = tokens?.summary;
+  summary.textContent = sessions.length && sm
+    ? `Period total · ${plural(sessions.length, "session")} · ${plural(sm.total, "token")} · ${formatUsd(sm)} at API list prices` +
+      (tokens.pricing?.checked ? ` (prices checked ${tokens.pricing.checked})` : "")
+    : "";
+}
+
+function changeSessionPage(page) {
+  sessionPage = page;
+  if (activeTab === "sessions" && state) {
+    renderSessionPage(state.tokens);
+    $("sessionUsageRows").closest(".table-container").scrollTop = 0;
   }
 }
+$("sessionSearch").oninput = $("sessionOrder").onchange = () => changeSessionPage(0);
+$("sessionPrev").onclick = () => changeSessionPage(sessionPage - 1);
+$("sessionNext").onclick = () => changeSessionPage(sessionPage + 1);
+
 function recentTime(iso) {
   const t = Date.parse(iso);
   return Number.isFinite(t) ? new Date(t).toLocaleString() : "—";

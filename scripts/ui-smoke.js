@@ -46,6 +46,7 @@ let fitWindow = null;
 const resumedKeys = [];
 const openedFiles = [];
 const accountSwitches = [];
+const chipTargets = [];
 const future = new Date(Date.now() + 3600000).toISOString();
 const netSummary = {
   state: "running", message: null, rx_rate: 1.5 * 1024 ** 2, tx_rate: 30 * 1024, active: 2,
@@ -146,6 +147,13 @@ async function check(file) {
         meters: document.querySelectorAll('[role="progressbar"]').length,
       })`);
       assert.deepEqual(overview, { reporting: "2 of 4", attention: "2 at risk", coverage: "2 unavailable or cached", meters: 4 });
+      win.webContents.send("usage://focus-card", "codex");
+      await settle(win);
+      assert.equal(await win.webContents.executeJavaScript(`document.querySelector('.provider.from-chip')?.dataset.id`), "codex");
+      win.webContents.send("usage://focus-card", "sessions");
+      await settle(win);
+      assert.equal(await win.webContents.executeJavaScript(`document.querySelector('.from-chip')?.id`), "sessions");
+      assert.equal(await win.webContents.executeJavaScript(`document.querySelectorAll('.provider.at-risk').length`), 2);
       const banked = await win.webContents.executeJavaScript(`(() => {
         const el = document.querySelector('.provider[data-id="codex"] .banked');
         return el && { head: el.querySelector('.banked-head').textContent,
@@ -252,6 +260,11 @@ async function check(file) {
       assert.equal(large.first, "codex"); assert.equal(large.cards, 3); assert.equal(large.light, true);
       assert.ok(large.width <= 861, "130% flyout must fit the native width limit");
       fs.writeFileSync(path.join(output, "flyout-large.png"), (await win.webContents.capturePage()).toPNG());
+      win.webContents.send("usage://prefs", { alert_threshold: 80, chips_show: {}, dark: true,
+        display: { riskFirst: true, order: ["gemini", "codex", "grok", "claude"] } });
+      await frame(win);
+      assert.deepEqual(await win.webContents.executeJavaScript(`[...document.querySelectorAll('.provider')].map(card => card.dataset.id)`),
+        ["codex", "claude", "gemini", "grok"], "at-risk plans move first and each group keeps the chosen order");
       win.webContents.send("usage://prefs", { alert_threshold: 80, chips_show: {}, dark: true });
       await new Promise((resolve) => setTimeout(resolve, 100));
     } else {
@@ -264,6 +277,18 @@ async function check(file) {
       assert.equal(result.reds, 2);
       assert.match(await win.webContents.executeJavaScript(`document.querySelector('.pct-icon[data-id="claude"]').title`), /Weekly 90%/);
       assert.match(result.text, /CPU42%MEM67%GPU18%DISK9%SPACE84%/);
+      const chips = await win.webContents.executeJavaScript(`(() => {
+        const claude = document.querySelector('.pct-icon[data-id="claude"]');
+        const codex = document.querySelector('.pct-icon[data-id="codex"]');
+        claude.click();
+        document.getElementById('sessionChip').click();
+        return [claude.tagName, claude.classList.contains('other-limit'), codex.classList.contains('other-limit'),
+          claude.style.getPropertyValue('--used'), claude.getAttribute('aria-label')];
+      })()`);
+      assert.deepEqual(chips.slice(0, 4), ["BUTTON", true, false, "25%"]);
+      assert.match(chips[4], /5h 25% used.*Weekly 90%/);
+      await wait(80);
+      assert.deepEqual(chipTargets.slice(-2), ["claude", "sessions"]);
       // A reading that looks the same keeps the same elements and asks for no resize: re-creating
       // the chips and re-docking the window on every poll showed as a flicker beside the strip.
       await win.webContents.executeJavaScript(`document.querySelector('.pct-icon[data-id="codex"]').dataset.mark = "kept"`);
@@ -361,6 +386,14 @@ async function check(file) {
         battery: document.getElementById('batteryChip').getBoundingClientRect().width,
       })`);
       assert.equal(fill.bar, 48);
+      for (const [percent, state] of [[62, "charging"], [100, "full"], [80, "plugged"], [75, "discharging"]]) {
+        win.webContents.send("usage://battery", { latest: { ...batteryView.latest, percent, state, seconds: 81000 } });
+        await wait(80);
+        const clipped = await win.webContents.executeJavaScript(`[...document.querySelectorAll('#batteryChip span')].filter(el => el.scrollWidth > el.clientWidth).map(el => el.textContent)`);
+        assert.deepEqual(clipped, [], "battery percentage and ETA fit");
+      }
+      win.webContents.send("usage://battery", batteryView);
+      await wait(80);
       assert.equal(fill.rows, 2);
       assert.equal(fill.chip, 21);
       assert.equal(fill.net, 44);
@@ -385,6 +418,16 @@ async function check(file) {
           }).map(el => ({ name: el.textContent, client: el.clientHeight, scroll: el.scrollHeight, top: el.offsetTop, height: el.offsetHeight }));
         })()`), [], `both rows fit a ${height}px taskbar`);
       }
+      win.webContents.send("usage://prefs", { display: { theme: "light" }, alert_threshold: 80, chips_show: {} });
+      win.webContents.send("usage://chips-fill", 44);
+      await settle(win);
+      const crop = await win.webContents.executeJavaScript(`(() => {
+        const bar = document.getElementById("bar");
+        if (!bar.classList.contains("light")) throw new Error("light theme was not applied");
+        return { x: 0, y: 0, width: bar.offsetWidth, height: bar.offsetHeight };
+      })()`);
+      fs.writeFileSync(path.join(output, "chips-light.png"), (await win.webContents.capturePage(crop)).toPNG());
+      win.webContents.send("usage://prefs", { display: { theme: "dark" }, alert_threshold: 80, chips_show: {} });
       win.webContents.send("usage://system", { ...systemSummary, gpuPresent: false, cpu: null, mem: null, disk: null, space: null });
       win.webContents.send("usage://chips-fill", 0);
       win.webContents.send("usage://chips-docked", false);
@@ -395,6 +438,9 @@ async function check(file) {
         rows: new Set([...document.querySelectorAll('#root .pct-icon')].map(el => el.getBoundingClientRect().top)).size,
       })`);
       assert.deepEqual(absent, { hidden: true, cpu: "—", rows: 2 });
+      win.webContents.send("usage://snapshot", { providers: [] });
+      await wait(80);
+      assert.equal(await win.webContents.executeJavaScript("document.querySelector('#root').textContent.trim()"), "", "no loading placeholder after an empty snapshot");
     }
     const { consolidate } = require("../src/subscription");
     const grok = { id: "grok", display_name: "Grok Build", status: { state: "ok" }, source: "api",
@@ -542,6 +588,14 @@ async function checkFit() {
         if (height === 1400) assert.ok(m.gap <= 24, `spare height is used: ${where}, ${m.gap}px above the footer`);
       }
       if (height >= 768) assert.ok(!m.className.includes("fit-scroll"), `no scrollbar: ${where}`);
+      if (scale === "auto" && height === 768) {
+        assert.equal(await js("!!document.querySelector('#overviewAttentionSub').offsetHeight"), true);
+        await js("document.getElementById('planDetails').click()");
+        await settle(win);
+        assert.equal(await js("!!document.querySelector('.account-pick').offsetHeight && !!document.querySelector('.credits').offsetHeight"), true);
+        await js("document.getElementById('planDetails').click()");
+        await settle(win);
+      }
       if (scale === "auto" && (height === 1080 || height === 768)) fs.writeFileSync(path.join(output, `flyout-${height}.png`), (await win.webContents.capturePage()).toPNG());
     }
     // The same readings again lay the panel out the same way and ask for no new width.
@@ -836,7 +890,7 @@ async function checkNet() {
 
 async function checkInsights() {
   const win = new BrowserWindow({ show: false, width: 1040, height: 780, webPreferences: {
-    preload: path.join(source, "insights-preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false,
+    preload: path.join(source, "insights-preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, offscreen: true,
   } });
   const { Insights, displayPrefs } = require(path.join(source, "insights"));
   const file = path.join(output, `insights-test-${process.pid}.json`);
@@ -854,7 +908,7 @@ async function checkInsights() {
   const model = { ...tokenCounts, id: "0123456789abcdef", provider: "codex", model: hostile, pct: 100, avg_session_tokens: 150, avg_session_cost: 0.4242,
     daily: [{ ...tokenCounts, date: "2026-10-21" }] };
   const tokens = { days: 7, summary: tokenCounts, by_provider: { codex: tokenCounts }, by_model: [model], pricing: { checked: "2026-11-17", priced_pct: 100 },
-    daily: model.daily, hourly: [], by_session: [{ ...tokenCounts, id: "abcdef0123456789", provider: "codex", first: time, last: time,
+    daily: [model.daily[0], { date: "2026-10-22", total: 0, turns: 0 }], hourly: [], by_session: [{ ...tokenCounts, id: "abcdef0123456789", provider: "codex", first: time, last: time,
       folder: hostile, title: hostile, cwd: "D:\\work\\api", agents: 2, models: [{ ...tokenCounts, id: model.id, model: hostile }] }] };
   const closed = new Date(Date.now() - 600000).toISOString();
   const recentSessions = [{ key: "codex:019a3c2e", tool: "codex", cli: "codex", label: "Codex", name: hostile, cwd: "D:\\work\\api", id: "019a3c2e",
@@ -865,7 +919,10 @@ async function checkInsights() {
   const actions = [];
   const errors = [];
   win.webContents.on("console-message", (details) => { if (details.level === "error") errors.push(details.message); });
-  ipcMain.handle("insights:get", () => view());
+  ipcMain.handle("insights:get", async (_event, days) => {
+    if (days === 30) await wait(150);
+    return { ...view(), days };
+  });
   ipcMain.handle("insights:action", (_e, action, value) => {
     actions.push([action, value]);
     if (action === "resume") return { ok: true, message: "Resumed for the test" };
@@ -884,19 +941,99 @@ async function checkInsights() {
     assert.equal(await win.webContents.executeJavaScript(`document.getElementById('tab-tokens').classList.contains('active')`), true);
     await win.webContents.executeJavaScript(`document.getElementById('tokenModel').value = '0123456789abcdef'; document.getElementById('tokenModel').dispatchEvent(new Event('change'));`);
     assert.match(await win.webContents.executeJavaScript(`document.getElementById('dailyTokenBars').textContent`), /10-21/);
+    assert.equal(await win.webContents.executeJavaScript(`document.querySelectorAll('#dailyTokenBars .daily-col').length`), 2);
+    assert.equal(await win.webContents.executeJavaScript(`document.querySelector('#dailyTokenBars .daily-col:last-child .daily-bar').getBoundingClientRect().height`), 0, "zero days are not drawn as activity");
+    assert.ok(await win.webContents.executeJavaScript(`document.querySelector('#modelDistributionList .model-bar-fill').getBoundingClientRect().height > 0`));
     assert.ok(await win.webContents.executeJavaScript(`document.querySelector('#dailyTokenBars .daily-bar').getBoundingClientRect().height > 20`));
     assert.equal(await win.webContents.executeJavaScript(`!!document.querySelector('img') || !!window.injected`), false);
+    const visit = async (tab) => win.webContents.executeJavaScript(`(async () => {
+      document.querySelector('[data-tab="${tab}"]').click();
+      const end = Date.now() + 4000;
+      while (!state && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10));
+      if (!state) throw Error('Tab did not load: ' + activeTab);
+    })()`);
+    assert.equal(await win.webContents.executeJavaScript(`document.getElementById('healthScoreText').textContent`), "No current readings");
+    for (const tab of ["overview", "network", "diagnostics", "burn", "usage"]) await visit(tab);
+    const readings = await win.webContents.executeJavaScript(`(() => {
+      const trend = document.getElementById("trend");
+      trend.focus();
+      const inspect = key => {
+        trend.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        return document.getElementById("chartTooltip").textContent;
+      };
+      const result = ["Home", "ArrowRight", "End"].map(inspect);
+      inspect("Escape");
+      return [...result, document.getElementById("chartCursor").hidden];
+    })()`);
+    assert.match(readings[0], /^10%/);
+    assert.match(readings[1], /^25%/);
+    assert.match(readings[2], /^55%/);
+    assert.equal(readings[3], true);
+    const history = await win.webContents.executeJavaScript(`(async () => {
+      const period = document.getElementById("period");
+      period.value = "30";
+      const slow = load();
+      period.value = "1";
+      await load();
+      await slow;
+      const days = state.days;
+      const now = Date.now();
+      const focus = { ...state.series[0], current: true, points: [
+        { t: now - 1, used: 98, cycle: "before" },
+        { t: now, used: 6, cycle: "after" },
+      ] };
+      document.getElementById("viewMode").value = "daily";
+      renderHistory({ ...state, series: [focus] });
+      const meta = document.getElementById("trendMeta").textContent;
+      period.value = "7";
+      return { days, meta };
+    })()`);
+    assert.equal(history.days, 1, "a delayed 30-day response cannot replace the latest selection");
+    assert.match(history.meta, /Highest reading each day.*6% current/);
+    await visit("alerts");
     assert.ok(await win.webContents.executeJavaScript(`document.getElementById('events').textContent.includes(${JSON.stringify(hostile)})`));
+    await visit("sessions");
     // Sessions by title and folder, each model's tokens and cost, all as text.
     const sessionText = await win.webContents.executeJavaScript(`document.getElementById('sessionUsageRows').textContent`);
     assert.ok(sessionText.includes(hostile) && sessionText.includes("$0.42") && sessionText.includes("+2 sub-agents"), sessionText);
     assert.match(await win.webContents.executeJavaScript(`document.getElementById('modelUsageRows').textContent`), /\$0\.42/);
     assert.match(await win.webContents.executeJavaScript(`document.getElementById('tokenKpiGrid').textContent`), /API-equivalent cost\$0\.42/);
     assert.equal(await win.webContents.executeJavaScript(`!!document.getElementById('sessionsCsv')`), true);
+    const pages = await win.webContents.executeJavaScript(`(() => {
+      const rows = document.getElementById("sessionUsageRows");
+      const first = state.tokens.by_session[0];
+      state.tokens.by_session = Array.from({ length: 53 }, (_, i) => ({
+        ...first, title: "Work " + i, total: 10 + i, cost: i === 37 ? 5 : 0.1,
+        folder: i === 30 ? "Studio" : "Other", last: first.last - i * 10000,
+      }));
+      renderSessionUsage(state);
+      const order = document.getElementById("sessionOrder");
+      const search = document.getElementById("sessionSearch");
+      const change = (el, value) => {
+        el.value = value;
+        el.dispatchEvent(new Event(el === search ? "input" : "change"));
+        return rows.querySelector(".session-title")?.textContent;
+      };
+      const results = [rows.rows.length];
+      document.getElementById("sessionNext").click();
+      results.push(rows.querySelector(".session-title").textContent);
+      document.getElementById("sessionPrev").click();
+      results.push(rows.querySelector(".session-title").textContent);
+      results.push(change(order, "total"), change(order, "cost"), change(search, "stuDio"));
+      results.push(rows.rows.length, document.getElementById("sessionNext").disabled);
+      change(search, "no-such-session");
+      results.push(rows.textContent);
+      change(order, "last");
+      change(search, "");
+      return results;
+    })()`);
+    assert.deepEqual(pages, [25, "Work 25", "Work 0", "Work 52", "Work 37", "Work 30", 1, true, "No matching sessions."]);
+    await visit("alerts");
     await win.webContents.executeJavaScript(`document.getElementById('snooze').value = '60'; document.getElementById('snooze').dispatchEvent(new Event('change'));`);
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.ok(data.isSnoozed());
     assert.equal(await win.webContents.executeJavaScript(`document.getElementById('theme')`), null, "display preferences live in Settings");
+    await visit("tokens");
     cfg.display = displayPrefs({ theme: "light", scale: 130 });
     await win.webContents.executeJavaScript(`load()`);
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -927,12 +1064,12 @@ async function checkInsights() {
     await wait(150);
     assert.deepEqual(actions.at(-1), ["resume", "codex:019a3c2e"]);
     assert.equal(await win.webContents.executeJavaScript(`document.getElementById('message').textContent`), "Resumed for the test", "the reply shows on the page");
-    await win.webContents.executeJavaScript(`document.querySelector('[data-tab="battery"]').click()`);
+    await visit("battery");
     assert.match(await win.webContents.executeJavaScript(`document.getElementById('batterySummary').textContent`), /62%.*~50m to full/);
     assert.equal(await win.webContents.executeJavaScript(`!!document.querySelector('#batteryChart svg')`), true);
     await win.webContents.executeJavaScript(`document.querySelector('#batteryChart svg').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))`);
     assert.match(await win.webContents.executeJavaScript(`document.getElementById('batteryPoint').textContent`), /60%.*discharging/);
-    await new Promise((resolve) => setTimeout(resolve, 180));
+    await settle(win);
     assert.equal(await win.webContents.executeJavaScript(`document.getElementById('tab-battery').classList.contains('active')`), true);
     assert.equal(await win.webContents.executeJavaScript(`document.querySelectorAll('#batteryChart polyline').length`), 2);
     fs.writeFileSync(path.join(output, "battery-insights.png"), (await win.webContents.capturePage()).toPNG());
@@ -1251,6 +1388,7 @@ async function checkFiles() {
 app.whenReady().then(async () => {
   fs.mkdirSync(output, { recursive: true });
   ipcMain.on("usage://chips-resize", () => { resizes++; });
+  ipcMain.on("usage://flyout-toggle", (_e, target) => chipTargets.push(target));
   // Like main: the window takes the width the panel asks for, within 320..860 px.
   ipcMain.on("usage://flyout-resize", (e, _h, w) => {
     flyoutResizes++;    if (fitWindow && e.sender === fitWindow.webContents) fitWindow.setSize(Math.max(320, Math.min(860, Math.round(w))), fitWindow.getSize()[1]);

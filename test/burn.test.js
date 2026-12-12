@@ -138,7 +138,9 @@ test("health counts plan warnings, not other notifications", () => {
     { at: now - 2000, title: "Data cap reached", body: "x" },
     { at: now - 3000, title: "Network budget warning", body: "x" },
   ];
-  assert.equal(computeHealth([], events, () => now).score, 100);
-  assert.equal(computeHealth([], [{ at: now - 1000, title: "Usage Monitor — Codex", body: "5h window: 80% used" }], () => now).score, 95);
+  const windows = [{ provider: "codex", status: "idle", used: 15 }];
+  assert.equal(computeHealth([], events, () => now).score, null);
+  assert.equal(computeHealth(windows, events, () => now).score, 100);
+  assert.equal(computeHealth(windows, [{ at: now - 1000, title: "Usage Monitor — Codex", body: "5h window: 80% used" }], () => now).score, 95);
   assert.equal(computeHealth([], [], () => now).recommendations[0].title, "No current readings");
 });

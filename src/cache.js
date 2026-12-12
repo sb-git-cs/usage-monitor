@@ -40,14 +40,23 @@ function loadSnapshot() {
     Array.isArray(p.windows) && p.status && typeof p.status.state === "string" &&
     Number.isFinite(Date.parse(p.fetched_at))).map((p) => ({ ...p, windows: p.windows
       .filter((w) => w && typeof w.kind === "string" && typeof w.label === "string")
-      .map((w) => windowOf({ kind: w.kind, label: w.label, usedPct: w.used_pct, resetsAt: w.resets_at })) }));
+      .map((w) => {
+        const win = windowOf({ kind: w.kind, label: w.label, usedPct: w.used_pct, resetsAt: w.resets_at });
+        if (p.id === "codex" && w.kind === "credits" && Array.isArray(w.banked)) {
+          win.banked = w.banked.filter((b) => typeof b?.expires_at === "string" && Date.parse(b.expires_at) > Date.now())
+            .map((b) => ({ title: typeof b.title === "string" ? b.title.slice(0, 200) : null,
+              granted_at: Number.isFinite(Date.parse(b.granted_at)) ? new Date(b.granted_at).toISOString() : null,
+              expires_at: new Date(b.expires_at).toISOString() }));
+        }
+        return win;
+      }) }));
   const providers = normalizeProviders(data.providers);
   const readings = normalizeProviders(Object.values(data.cached_readings || {}));
-  return providers.length ? { ...data, providers, cached_readings: Object.fromEntries(readings.filter((p) => /^[a-f0-9]{32}$/.test(p.cache_scope)).map((p) => [`${p.id}|${p.cache_scope}`, p])) } : null;
+  return providers.length || readings.length ? { ...data, providers, cached_readings: Object.fromEntries(readings.filter((p) => /^[a-f0-9]{32}$/.test(p.cache_scope)).map((p) => [`${p.id}|${p.cache_scope}`, p])) } : null;
 }
 
-function saveSnapshot(snapshot) {
-  const readings = { ...loadSnapshot()?.cached_readings };
+function saveSnapshot(snapshot, previous = loadSnapshot()) {
+  const readings = { ...previous?.cached_readings };
   for (const p of snapshot.providers || []) if (p.cache_scope && p.status?.state === "ok") readings[`${p.id}|${p.cache_scope}`] = p;
   const recent = Object.entries(readings).sort((a, b) => Date.parse(b[1].fetched_at) - Date.parse(a[1].fetched_at)).slice(0, 60);
   return writeJson(snapshotCachePath(), { ...snapshot, cached_readings: Object.fromEntries(recent) }, { sig: snapshotSig(snapshot), minGapMs: SNAPSHOT_MIN_GAP_MS });

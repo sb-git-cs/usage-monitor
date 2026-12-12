@@ -1544,13 +1544,15 @@ function createSessionFiles({
     }
   }
 
-  async function runScan(days, only) {
+  async function runScan(days, only, enabled) {
     load();
     const at = now();
     const run = { days, only, now: at, since: at - days * DAY_MS, seen: new Set(), coverage: { skipped: 0, truncated: false } };
     for (const [key, w] of walks) if (at - w.at >= WALK_TTL_MS) walks.delete(key);
     const found = [];
-    for (const store of [claude, codex, grok, cursor, antigravity]) {
+    const wanted = only && new Set([...only].map((key) => key.split(":")[0]));
+    for (const [tool, store] of Object.entries({ claude, codex, grok, cursor, gemini: antigravity })) {
+      if (enabled[tool] === false || (wanted && !wanted.has(tool))) continue;
       try {
         found.push(...(await store(run)));
       } catch {
@@ -1607,7 +1609,7 @@ function createSessionFiles({
     }
     for (const s of sessions) s.files.sort((a, b) => b.at - a.at || a.name.localeCompare(b.name));
     sessions.sort((a, b) => b.last_active - a.last_active);
-    if (!only) await prune(run);
+    if (!only && !Object.values(enabled).includes(false)) await prune(run);
     save();
     return { sessions, coverage: run.coverage };
   }
@@ -1631,13 +1633,13 @@ function createSessionFiles({
   }
 
   // Scans run one at a time; a scan asked for again while it runs is shared.
-  function scan({ days = 7, only = null } = {}) {
+  function scan({ days = 7, only = null, enabled = {} } = {}) {
     clearTimeout(releaseTimer);
     const d = Number.isFinite(Number(days)) && Number(days) > 0 ? Number(days) : 7;
     const set = only instanceof Set ? only : Array.isArray(only) ? new Set(only) : null;
-    const key = `${d}|${set ? [...set].sort().join(",") : "*"}`;
+    const key = `${d}|${JSON.stringify(enabled)}|${set ? [...set].sort().join(",") : "*"}`;
     if (inflight.has(key)) return inflight.get(key);
-    const run = chain.then(() => runScan(d, set)).catch(() => ({ sessions: [], coverage: { skipped: 1, truncated: false } }));
+    const run = chain.then(() => runScan(d, set, enabled)).catch(() => ({ sessions: [], coverage: { skipped: 1, truncated: false } }));
     chain = run.then(() => {});
     const shared = run.finally(() => {
       inflight.delete(key);

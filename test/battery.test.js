@@ -17,6 +17,28 @@ function store(t) {
   return { file, history: new BatteryHistory({ file, now: () => now }), time: (n) => { now = base + n * MIN; } };
 }
 
+test("refreshing the battery chart sends live changes and invalidates aged or cleared history", (t) => {
+  const { history, time } = store(t);
+  history.record(raw(80));
+  const initial = history.view(1, {});
+  time(0.5);
+  history.record(raw(79));
+  const update = history.view(1, { previous: initial.revision });
+  assert.equal(update.latest.percent, 79);
+  assert.equal(update.unchanged, true);
+  assert.equal(update.points, undefined);
+  assert.equal(history.view(1).points.length, 1, "exports always receive the history");
+  time(1);
+  history.record(raw(78));
+  const changed = history.view(1, { previous: update.revision });
+  assert.equal(changed.points.length, 2);
+  time(1441);
+  const aged = history.view(1, { previous: changed.revision });
+  assert.equal(aged.points.length, 1);
+  history.clear();
+  assert.deepEqual(history.view(1, { previous: aged.revision }).points, []);
+});
+
 test("battery distinguishes absent, unavailable, idle power, full and charging", () => {
   assert.equal(M.normalize(null).present, null);
   assert.equal(M.normalize({ hasBattery: false }).present, false);

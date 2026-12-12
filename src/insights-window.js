@@ -2,12 +2,15 @@ const { app, BrowserWindow, ipcMain, dialog, nativeTheme } = require("electron")
 const fs = require("node:fs");
 const path = require("node:path");
 const { displayPrefs } = require("./insights");
+const { periodStart } = require(path.join(__dirname, "report-period"));
 const tokens = require("./tokens");
 const { modelExport } = tokens;
+const providerByName = new Map(require(path.join(__dirname, "models")).PROVIDERS.map((p) => [p.displayName, p.id]));
+providerByName.set("X Subscription", "x_subscription");
 // By absolute path, like burn below: some test loaders resolve bare relative paths from their own folder.
 const { createOffload } = require(path.join(__dirname, "offload"));
 let analyzeBurn = () => [];
-let computeHealth = () => ({ score: 100, label: "Good", grade: "A", recommendations: [] });
+let computeHealth = () => ({ score: null, label: "No current readings", grade: null, recommendations: [] });
 
 // Token reports read weeks of transcripts; they run in a utility process that ends a minute after
 // the last one, so what they allocate never stays with the main process.
@@ -27,6 +30,17 @@ try {
 
 let win = null;
 let ctx;
+let selection = 0;
+function providerOn(id) {
+  return ctx.providerOn ? ctx.providerOn(id) : ctx.cfg.providers_enabled?.[id] !== false;
+}
+
+function providersChanged() {
+  selection++;
+  tokenScans.clear();
+  if (tokenReports.running) tokenReports.stop();
+  if (win && !win.isDestroyed()) win.webContents.send("insights:providers");
+}
 
 function diagnostic() {
   const snapshot = ctx.snapshot ? ctx.snapshot() : null;
@@ -36,7 +50,7 @@ function diagnostic() {
     platform: process.platform,
     recorded_at: new Date().toISOString(),
     storage: ctx.insights.error ? "write_failed" : "ok",
-    providers: (snapshot?.providers || []).map((p) => ({
+    providers: (snapshot?.providers || []).filter((p) => providerOn(p.id)).map((p) => ({
       id: p.id,
       state: p.status?.state || "unknown",
       last_success: ctx.insights.data.lastSuccess[p.id] || (["ok", "stale"].includes(p.status?.state) ? p.fetched_at || null : null),
@@ -57,13 +71,14 @@ function generateReport(v) {
   // Cost at API list prices; "—" when nothing in the row has a published price.
   const usd = (x) => (x && Number.isFinite(x.cost) && (x.priced || x.cost > 0) ? `$${x.cost < 0.01 && x.cost > 0 ? "<0.01" : x.cost.toFixed(2)}${x.priced === false ? "*" : ""}` : "—");
   const when = (t) => (Number.isFinite(t) ? new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—");
+  const health = Number.isFinite(v.health?.score) ? `${v.health.label} (${v.health.score}/100)` : "No current readings";
   const lines = [
     "# Usage Monitor report",
     `Generated: ${new Date().toLocaleString()}`,
-    `Period: ${v.days || 7} ${v.days === 1 ? "day" : "days"} | Quota health: ${v.health?.label || "Good"} (${v.health?.score ?? 100}/100)`,
+    `Period: ${v.days || 7} ${v.days === 1 ? "day" : "days"} | Quota health: ${health}`,
     "",
     "## Summary",
-    `- **Quota health**: ${v.health?.score ?? 100}/100 (${v.health?.label || "Good"})`,
+    `- **Quota health**: ${health}`,
     `- **Windows recorded**: ${v.series?.length || 0}`,
     `- **Tokens**: ${v.tokens?.summary?.total ? v.tokens.summary.total.toLocaleString() : "0"} (${v.tokens?.summary?.cache_efficiency_pct || 0}% of prompt tokens read from cache)`,
     ...(v.tokens?.summary?.total ? [`- **API-equivalent cost**: ${usd(v.tokens.summary)} over ${(v.tokens.summary.sessions || 0).toLocaleString()} sessions, at list prices`] : []),
@@ -149,18 +164,31 @@ function generateReport(v) {
 // period, and a scan already running is shared instead of started again.
 const TOKENS_TTL_MS = 30_000;
 const tokenScans = new Map();
-function tokensFor(days) {
-  const cached = tokenScans.get(days);
-  if (cached && Date.now() - cached.at < TOKENS_TTL_MS) return cached.result;
-  const result = tokenReports.call("scanTokens", { days }).catch(() => null);
-  tokenScans.set(days, { at: Date.now(), result });
-  return result;
+// The same resolved scan is shared for 30 seconds. Identify it without retaining old results.
+const revisions = new WeakMap();
+let revision = 0;
+async function tokensFor(days) {
+  // A switch during a slow scan invalidates the result for views and exports alike.
+  for (;;) {
+    const version = selection;
+    const enabled = { claude: providerOn("claude"), codex: providerOn("codex") };
+    const key = JSON.stringify([days, enabled]);
+    let cached = tokenScans.get(key);
+    if (!cached || Date.now() - cached.at >= TOKENS_TTL_MS) {
+      cached = { at: Infinity };
+      cached.result = tokenReports.call("scanTokens", { days, enabled }).catch(() => null)
+        .finally(() => { cached.at = Date.now(); });
+      tokenScans.set(key, cached);
+    }
+    const result = await cached.result;
+    if (version === selection) return result;
+  }
 }
 
 // Closed sessions the panel offered to reopen, reduced to the fields the page shows.
 function recentSessions() {
   try {
-    return (ctx.sessions ? ctx.sessions()?.recent || [] : []).map((s) => ({
+    return (ctx.sessions ? ctx.sessions()?.recent || [] : []).filter((s) => providerOn(s.tool)).map((s) => ({
       key: s.key,
       tool: s.tool,
       cli: s.cli,
@@ -180,18 +208,41 @@ function recentSessions() {
   }
 }
 
-async function view(days) {
-  const series = ctx.insights.report(days);
-  const burn = analyzeBurn(series);
-  const events = [...ctx.insights.data.events].reverse();
-  const health = computeHealth(burn, events);
-  const tokens = await tokensFor(days);
+// The report needs all sections. A window asks for just its active tab plus
+// the shared health badge, keeping transcript scans out of device-only views.
+async function view(days, tab = null, previous = null) {
+  days = [1, 7, 14, 30].includes(days) ? days : 7;
+  const needs = (...tabs) => !tab || tabs.includes(tab);
+  const tokens = needs("tokens", "sessions", "overview", "usage") ? await tokensFor(days) : null;
+  // Skip shipping a large unchanged table on the ten-second automatic refresh.
+  const table = tab === "tokens" || tab === "sessions";
+  if (table && tokens && !revisions.has(tokens)) revisions.set(tokens, ++revision);
+  const tokenRevision = table && tokens ? `${tab}:${days}:${revisions.get(tokens)}` : null;
+  const tokensUnchanged = !!tokenRevision && tokenRevision === previous;
+  // Six hours at five-minute intervals plus a boundary reading and the live update.
+  // Avoid copying weeks of points for tabs that only need the health badge or pace.
+  const pacePoints = 75;
+  const series = ctx.insights.report(days, providerOn, ctx.snapshot?.() ?? null, needs("usage") ? Infinity : pacePoints);
+  const pace = tab === "usage" ? series.map((s) => ({ ...s, points: s.points.slice(-pacePoints) })) : series;
+  const now = Date.now();
+  const burn = analyzeBurn(pace, now, { paceOnly: !!tab });
+  const since = periodStart(now, days);
+  const events = ctx.insights.data.events.filter((e) => {
+    if (e.at < since || e.at > now) return false;
+    if (e.provider) return providerOn(e.provider);
+    // Older saved plan notifications only carry the display name.
+    if (!e.title.startsWith("Usage Monitor — ")) return true;
+    const name = e.title.slice("Usage Monitor — ".length);
+    const id = providerByName.get(name);
+    return !id || providerOn(id);
+  }).reverse();
+  const health = computeHealth(burn, events, now);
 
   // Sanitize sessions if available
   let activeSessions = [];
   try {
-    const rawSessions = ctx.sessions ? ctx.sessions() : null;
-    activeSessions = (rawSessions?.sessions || []).map((s) => ({
+    const rawSessions = needs("sessions") && ctx.sessions ? ctx.sessions() : null;
+    activeSessions = (rawSessions?.sessions || []).filter((s) => providerOn(s.tool)).map((s) => ({
       key: s.key,
       tool: s.tool,
       label: s.label,
@@ -205,28 +256,34 @@ async function view(days) {
   }
 
   return {
-    days: [1, 7, 14, 30].includes(days) ? days : 7,
-    series,
-    battery: ctx.battery?.view(days) || null,
-    events,
+    days,
+    series: needs("usage") ? series : tab === "overview" ? series.map((s) => ({ ...s, points: s.points.slice(-1) })) : [],
+    battery: needs("battery") ? ctx.battery?.view(days, tab ? { previous } : undefined) || null : null,
+    events: needs("alerts", "overview") ? events : [],
     snooze_until: ctx.insights.data.snoozeUntil,
-    budget: ctx.insights.budgetView(),
-    diagnostics: diagnostic(),
+    budget: needs("network", "overview") ? ctx.insights.budgetView() : null,
+    diagnostics: needs("diagnostics") ? diagnostic() : null,
     display: ctx.cfg.display,
     alert_threshold: ctx.cfg.alert_threshold,
     dark: nativeTheme.shouldUseDarkColors,
-    burn,
+    burn: needs("overview", "burn") ? burn : [],
     health,
-    tokens,
+    tokenRevision, tokensUnchanged,
+    tokens: tokensUnchanged ? null : !tab || !tokens ? tokens : tab === "usage" ? { hourly: tokens.hourly }
+      : tab === "overview" ? { summary: tokens.summary }
+      : tab === "sessions" ? { by_session: tokens.by_session, summary: tokens.summary, pricing: tokens.pricing }
+      : { by_model: tokens.by_model, summary: tokens.summary, daily: tokens.daily, coverage: tokens.coverage },
     active_sessions: activeSessions,
-    recent_sessions: recentSessions(),
+    recent_sessions: needs("sessions") ? recentSessions() : [],
   };
 }
 
 function init(context) {
   ctx = context;
+  selection++;
+  tokenScans.clear();
   const own = (e) => win && !win.isDestroyed() && e.sender === win.webContents;
-  ipcMain.handle("insights:get", (e, days) => own(e) ? view(days) : null);
+  ipcMain.handle("insights:get", (e, days, tab, previous) => own(e) ? view(days, tab, previous) : null);
   ipcMain.handle("insights:action", async (e, action, value) => {
     if (!own(e)) return null;
     if (action === "clear-battery") {
@@ -265,11 +322,11 @@ function init(context) {
     try {
       let content;
       if (format === "diagnostics") content = JSON.stringify(diagnostic(), null, 2);
-      else if (format.startsWith("models-") || format === "sessions-csv") content = modelExport((await view(days)).tokens, format, model);
+      else if (format.startsWith("models-") || format === "sessions-csv") content = modelExport(await tokensFor([1, 7, 14, 30].includes(days) ? days : 7), format, model);
       else if (format === "report") content = generateReport(await view(days));
       else if (format === "battery-csv") content = ctx.battery.csv(days);
-      else if (format === "json") content = JSON.stringify({ ...JSON.parse(ctx.insights.export(days, format)), battery: ctx.battery?.view(days) }, null, 2);
-      else content = ctx.insights.export(days, format);
+      else if (format === "json") content = JSON.stringify({ ...JSON.parse(ctx.insights.export(days, format, providerOn)), battery: ctx.battery?.view(days) }, null, 2);
+      else content = ctx.insights.export(days, format, providerOn);
       fs.writeFileSync(result.filePath, content, "utf8");
       return { ok: true };
     } catch {
@@ -309,4 +366,4 @@ function open(tab) {
   });
 }
 
-module.exports = { init, open, generateReport };
+module.exports = { init, open, generateReport, providersChanged };

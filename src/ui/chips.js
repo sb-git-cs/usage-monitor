@@ -46,16 +46,13 @@ function chipView(p) {
   const block = blockingWindow(p, win);
   const stale = p.status?.state === "stale";
   const cls = `pct-icon ${win ? (block ? "red" : "green") : "gray"}${stale ? " stale" : ""}`;
-  const other = block && block !== win ? ` - ${block.label} ${chipValue(block)}` : "";
+  const other = block && block !== win ? ` · ${block.label} ${chipValue(block)} used` : "";
   const forecastAt = chipForecast(p, win);
   const pace = forecastAt ? ` - 100% around ${formatClock(forecastAt)} at this pace` : "";
-  const title = `${p.display_name}${win ? ` - ${win.label}` : ""}${other}${stale ? " (stale)" : ""}${pace}`;
-  return { id: p.id, cls, num: win ? chipValue(win) : "—", title };
-}
-
-function chipKey(snapshot) {
-  const docked = bar.classList.contains("docked") ? "1" : "0";
-  return docked + "|" + shownProviders(snapshot).map((p) => JSON.stringify(chipView(p))).join("|");
+  const num = win ? chipValue(win) : "—";
+  const level = Number.isFinite(win?.used_pct) ? Math.max(0, Math.min(100, UsageModels.shownPct(win.used_pct))) : 0;
+  const title = `${p.display_name} · ${win ? `${win.label || "Usage"} ${num} used` : "No current reading"}${other}${stale ? " (cached)" : ""}${pace}`;
+  return { id: p.id, cls: cls + (other ? " other-limit" : ""), num, level, title };
 }
 
 // Taskbar height when docked on a horizontal taskbar; the strip then fills it exactly.
@@ -69,11 +66,10 @@ function setFill(height) {
   bar.classList.toggle("short", fillHeight > 0 && fillHeight < 40);
   if (fillHeight) bar.style.setProperty("--fill-h", `${fillHeight}px`);
   else bar.style.removeProperty("--fill-h");
-  requestAnimationFrame(fitBar);
+  scheduleFit();
 }
 
-// The size last asked of the window. Every sample measures the strip, but the window is only
-// resized (and re-docked) when the measurement changed; the values have fixed widths.
+// Resize and re-dock only when the strip changes size. System and battery values have fixed widths.
 let askedSize = "";
 
 function askSize(w, h) {
@@ -87,7 +83,16 @@ function askSize(w, h) {
 // strip; the spare pixels are transparent.
 const WIDTH_STEP = 8;
 
+// Several readings can arrive in one frame. Measure the final strip once.
+let fitPending = false;
+function scheduleFit() {
+  if (fitPending) return;
+  fitPending = true;
+  requestAnimationFrame(fitBar);
+}
+
 function fitBar() {
+  fitPending = false;
   const w = Math.ceil(Math.max(bar.scrollWidth, bar.offsetWidth));
   const step = (px) => Math.ceil(px / WIDTH_STEP) * WIDTH_STEP;
   if (fillHeight) {
@@ -102,7 +107,7 @@ function fitBar() {
 function showLoading() {
   lastKey = "loading";
   root.innerHTML = `<div class="pct-icon gray loading-chip" title="Loading">loading…</div>`;
-  requestAnimationFrame(fitBar);
+  scheduleFit();
 }
 
 // Settings: which chips to show and the "warn at" percentage.
@@ -132,22 +137,22 @@ function applyPrefs(next) {
 }
 
 function render(snapshot) {
-  if (!snapshot || !(snapshot.providers || []).length) {
+  if (!snapshot || !Array.isArray(snapshot.providers)) {
     showLoading();
     return;
   }
-  const key = chipKey(snapshot);
+  const views = shownProviders(snapshot).map(chipView);
+  const key = JSON.stringify(views);
   if (key === lastKey) return;
   lastKey = key;
-  const views = shownProviders(snapshot).map(chipView);
   // The same plans in the same order: update the chips in place. Replacing them re-created
   // every element on each reading, which showed as a flicker on the strip.
   const existing = [...root.querySelectorAll(".pct-icon[data-id]")];
-  const same = existing.length === views.length && existing.every((el, i) => el.dataset.id === views[i].id);
+  const same = root.childElementCount === existing.length && existing.length === views.length && existing.every((el, i) => el.dataset.id === views[i].id);
   if (!same) {
-    root.innerHTML = views.map((v) => `<div class="pct-icon" data-id="${escapeHtml(v.id)}"><span class="who">${mark(v.id)}</span><span class="num"></span></div>`).join("");
+    root.innerHTML = views.map((v) => `<button type="button" class="pct-icon" data-id="${escapeHtml(v.id)}"><span class="who">${mark(v.id)}</span><span class="num"></span></button>`).join("");
     root.querySelectorAll(".pct-icon").forEach((el) => {
-      el.addEventListener("click", () => window.usage.toggleFlyout());
+      el.addEventListener("click", () => window.usage.toggleFlyout(el.dataset.id));
       el.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         window.usage.openTrayMenu();
@@ -157,11 +162,18 @@ function render(snapshot) {
   root.querySelectorAll(".pct-icon[data-id]").forEach((el, i) => {
     const v = views[i];
     if (el.className !== v.cls) el.className = v.cls;
-    if (el.title !== v.title) el.title = v.title;
+    if (el.title !== v.title) {
+      el.title = v.title;
+      el.setAttribute("aria-label", v.title + ". Toggle plan panel");
+    }
+    if (el.dataset.level !== String(v.level)) {
+      el.dataset.level = String(v.level);
+      el.style.setProperty("--used", v.level + "%");
+    }
     const num = el.querySelector(".num");
     if (num.textContent !== v.num) num.textContent = v.num;
   });
-  requestAnimationFrame(fitBar);
+  scheduleFit();
 }
 
 // ---- network speed chip ----------------------------------------------------------
@@ -183,7 +195,7 @@ function renderNet(summary) {
     if (netChip.hidden) return;
     netChip.hidden = true;
     netSig = "";
-    requestAnimationFrame(fitBar);
+    scheduleFit();
     return;
   }
   const running = summary.state === "running";
@@ -209,11 +221,13 @@ function renderNet(summary) {
     netChip.replaceChildren(netSpan("net-arrow", "⇅"), netSpan("net-idle", label));
     netChip.title = `Network: ${summary.message || label}. Click to open Network usage.`;
   }
-  // Values have a fixed width, so the strip only resizes when the chip itself changes shape.
+  netChip.setAttribute("aria-label", netChip.title);
+  // Fixed-width rates cannot change the size of a running chip.
+  if (!wasHidden && wasRunning && running) return;
   const width = netChip.offsetWidth;
   if (wasHidden || width !== netWidth) {
     netWidth = width;
-    requestAnimationFrame(fitBar);
+    scheduleFit();
   }
 }
 
@@ -262,7 +276,7 @@ function renderSessions(view) {
     if (!sessionChip.hidden) {
       sessionChip.hidden = true;
       sessionSig = "";
-      requestAnimationFrame(fitBar);
+      scheduleFit();
     }
     return;
   }
@@ -281,10 +295,11 @@ function renderSessions(view) {
   sessionChip.replaceChildren(netSpan("session-glyph", "›_"), netSpan("session-val", String(list.length)), netSpan("session-glyph", lower.slice(0, 1)), netSpan("session-val", lower.slice(2)));
   if (tagged) sessionChip.append(netSpan("session-model", tag));
   sessionChip.title = `${list.length} coding session${list.length === 1 ? "" : "s"}\n${list.map(sessionTitle).join("\n")}`;
-  requestAnimationFrame(fitBar);
+  sessionChip.setAttribute("aria-label", sessionChip.title + ". Toggle sessions panel");
+  scheduleFit();
 }
 
-sessionChip.addEventListener("click", () => window.usage.toggleFlyout());
+sessionChip.addEventListener("click", () => window.usage.toggleFlyout("sessions"));
 sessionChip.addEventListener("contextmenu", (e) => {
   e.preventDefault();
   window.usage.openTrayMenu();
@@ -330,9 +345,11 @@ function renderSystem(data = {}) {
   const set = (el, prop, value) => {
     if (el[prop] !== value) el[prop] = value;
   };
+  let visibilityChanged = false;
   for (const [key] of systemFields) {
     const el = systemRoot.querySelector(`[data-metric="${key}"]`);
-    set(el, "hidden", prefs.chips_show[key] === false || (key === "gpu" && data.gpuPresent !== true));
+    const hidden = prefs.chips_show[key] === false || (key === "gpu" && data.gpuPresent !== true);
+    if (el.hidden !== hidden) { el.hidden = hidden; visibilityChanged = true; }
     set(el.querySelector(".system-value"), "textContent", key === "disk" && data.diskRate != null ? compactRate(data.diskRate) : pct(data[key]));
     el.classList.toggle("busy", Number.isFinite(data[key]) && data[key] >= 80);
     let title = titles[key];
@@ -342,7 +359,7 @@ function renderSystem(data = {}) {
   }
   // With every metric turned off, the empty group would still take up space on the strip.
   set(systemRoot, "hidden", [...systemRoot.children].every((el) => el.hidden));
-  requestAnimationFrame(fitBar);
+  if (visibilityChanged) scheduleFit();
 }
 renderSystem();
 window.usage.onSystem(renderSystem);
@@ -363,7 +380,7 @@ window.usage.onSnapshot((s) => {
   render(s);
 });
 window.usage.onLoading(() => showLoading());
-requestAnimationFrame(fitBar);
+scheduleFit();
 setInterval(() => {
   // The resume countdown on the sessions chip.
   if (lastSessions) renderSessions(lastSessions);
@@ -399,16 +416,22 @@ function renderBattery(view = {}) {
   const set = (node, prop, value) => {
     if (node[prop] !== value) node[prop] = value;
   };
-  set(el, "hidden", prefs.chips_show.battery === false || r?.present === false);
-  // Two short lines: "⚡62%" over "▲50m" (to full) or "▼2h05" (left); the tooltip has the words.
-  set(document.getElementById("batteryPct"), "textContent", `${r?.state === "charging" ? "⚡" : "▮"}${r?.percent != null ? Math.round(r.percent) + "%" : "—"}`);
+  const hidden = prefs.chips_show.battery === false || r?.present === false;
+  if (hidden !== el.hidden) { el.hidden = hidden; scheduleFit(); }
+  const percent = Number.isFinite(r?.percent) ? Math.round(r.percent) : null;
+  const pct = document.getElementById("batteryPct");
+  set(pct, "textContent", percent == null ? "—" : percent + "%");
+  if (pct.dataset.percent !== String(percent)) {
+    pct.dataset.percent = String(percent);
+    pct.style.setProperty("--charge", (percent ?? 0) + "%");
+  }
+  el.classList.toggle("charging", r?.state === "charging");
   set(document.getElementById("batteryEta"), "textContent", shortBattery(r));
-  set(el, "title", `Battery · ${BatteryModel.label(r)}${r ? " · Updated " + new Date(r.t).toLocaleTimeString() : ""}`);
+  set(el, "title", `Battery${percent == null ? "" : ` ${percent}%`} · ${BatteryModel.label(r)}${r ? " · Updated " + new Date(r.t).toLocaleTimeString() : ""}`);
   const aria = `${el.title}${r?.state === "discharging" && r.percent <= 20 ? " · Low battery" : ""}. Open battery details`;
   if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
   el.classList.toggle("low", r?.state === "discharging" && r.percent <= 20);
   el.classList.toggle("critical", r?.state === "discharging" && r.percent <= 10);
-  requestAnimationFrame(fitBar);
 }
 document.getElementById("batteryChip").onclick = () => window.usage.openBattery();
 window.usage.onBattery(renderBattery);

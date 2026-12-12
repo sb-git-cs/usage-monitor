@@ -6,9 +6,11 @@ const { cacheDir } = require("./paths");
 const Model = require("./battery-model");
 const { batterySample } = require("./system");
 const DAY = 86400000;
+const { periodStart, firstAt } = require("./report-period");
 
 class BatteryHistory {
   constructor({ file = path.join(cacheDir(), "battery.json"), now = Date.now } = {}) {
+    this.revision = 0;
     this.file = file; this.now = now; this.points = []; this.latest = null; this.boundary = true; this.error = false; this.dirty = false; this.savedAt = 0;
     try {
       const data = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -16,7 +18,12 @@ class BatteryHistory {
     } catch (e) { this.error = e.code !== "ENOENT"; }
     this.prune();
   }
-  prune() { this.points = this.points.filter((p) => p.t >= this.now() - 30 * DAY && p.t <= this.now()).slice(-45000); }
+  prune() {
+    const now = this.now();
+    if (this.points.at(-1)?.t > now) this.points.length = firstAt(this.points, now + 1);
+    const skip = Math.max(this.points.length - 45000, firstAt(this.points, now - 30 * DAY));
+    if (skip > 0) this.points.splice(0, skip);
+  }
   record(raw) {
     let reading = Model.normalize(raw, this.now());
     const last = this.points.at(-1);
@@ -27,6 +34,8 @@ class BatteryHistory {
     if (!Model.valid(reading)) { this.boundary = true; return reading; }
     if (last && !reading.g && last.state === reading.state && reading.t - last.t < 60000) return reading;
     const changed = !last || reading.g || last.state !== reading.state;
+    if (last && reading.t <= last.t) this.points.length = firstAt(this.points, reading.t);
+    this.revision++;
     this.points.push(reading); this.boundary = false; this.prune(); this.dirty = true;
     // Steady charge/discharge adds a point a minute; rewrite the file only on a state change or
     // gap, and otherwise at most every ten minutes, to spare the disk. flush() saves the rest on quit.
@@ -43,11 +52,19 @@ class BatteryHistory {
   }
   // Persists any points held back by the save throttle; call before the app quits.
   flush() { return this.dirty ? this.save() : !this.error; }
-  clear() { this.points = []; this.boundary = true; return this.save(); }
-  view(days = 7) {
+  clear() { this.revision++; this.points = []; this.boundary = true; return this.save(); }
+  view(days = 7, refresh) {
     this.prune();
-    const points = this.points.filter((p) => p.t >= this.now() - days * DAY);
-    return { latest: this.latest, points, sessions: Model.sessions(points), error: this.error };
+    const start = firstAt(this.points, periodStart(this.now(), days));
+    const result = { latest: this.latest, error: this.error };
+    if (refresh) {
+      // The live percentage changes more often than the stored timeline. Include
+      // both boundaries so expired samples and clock adjustments invalidate it.
+      result.revision = `battery:${days}:${this.revision}:${this.points[start]?.t}:${this.points.at(-1)?.t}`;
+      if (refresh.previous === result.revision) return { ...result, unchanged: true };
+    }
+    const points = this.points.slice(start);
+    return { ...result, points, sessions: Model.sessions(points) };
   }
   csv(days) {
     return "timestamp,percent,state,estimated_seconds,estimate_source,gap_before\n" + this.view(days).points.map((p) =>

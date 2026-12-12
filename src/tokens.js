@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const readline = require("node:readline");
 const { claudeConfigDir, codexHome } = require("./paths");
 const { costOf, PRICES_CHECKED } = require("./pricing");
+const { periodStart } = require("./report-period");
 const fileCache = new Map();
 const MAX_CACHED_ROWS = 20_000;
 let cachedRows = 0;
@@ -116,12 +117,23 @@ function cacheFile(file, value) {
 }
 async function filesIn(root, since, coverage, depth = 0, files = []) {
   let entries; try { entries = await fs.promises.readdir(root, { withFileTypes: true }); } catch { return files; }
-  for (const entry of entries) {
+  // Limit outstanding stat calls. Preserve directory order for equal modification times.
+  for (let start = 0; start < entries.length; start += 24) {
     if (files.length >= MAX_FILES * 5) { coverage.truncated = true; break; }
-    const file = path.join(root, entry.name);
-    if (entry.isDirectory() && depth < 3) await filesIn(file, since, coverage, depth + 1, files);
-    else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-      try { const stat = await fs.promises.stat(file); if (stat.mtimeMs >= since) files.push({ file, stat }); } catch { coverage.skipped_files++; }
+    const batch = await Promise.all(entries.slice(start, start + 24).map(async (entry) => {
+      const file = path.join(root, entry.name);
+      if (entry.isDirectory() && depth < 3) return { dir: file };
+      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) return;
+      try {
+        const stat = await fs.promises.stat(file);
+        if (stat.mtimeMs >= since) return { file, stat };
+      } catch { coverage.skipped_files++; }
+    }));
+    for (const entry of batch) {
+      if (!entry) continue;
+      if (files.length >= MAX_FILES * 5) { coverage.truncated = true; break; }
+      if (entry.dir) await filesIn(entry.dir, since, coverage, depth + 1, files);
+      else files.push(entry);
     }
   }
   return files;
@@ -133,27 +145,45 @@ function sessionFile(provider, file) {
   const dir = path.dirname(path.dirname(file));
   return { file: path.join(path.dirname(dir), `${path.basename(dir)}.jsonl`), agent: true };
 }
+async function readTranscript(provider, { file, stat }, coverage) {
+  if (stat.size > MAX_BYTES) { coverage.skipped_files++; return null; }
+  const cached = fileCache.get(file);
+  if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size) return cached;
+  try {
+    const state = { truncated: false }, meta = {};
+    const lines = transcriptLines(file, state);
+    const owner = sessionFile(provider, file);
+    const session = digest(`${provider}|${owner.file}`);
+    const items = await (provider === "claude" ? claudeRows(lines, meta) : codexRows(lines, meta));
+    const data = { mtime: stat.mtimeMs, size: stat.size, truncated: state.truncated, session, agent: owner.agent, meta,
+      items: items.map((item) => ({ ...item, provider, session, cost: costOf(provider, item.model, item) })) };
+    cacheFile(file, data);
+    await yieldTurn();
+    return data;
+  } catch { coverage.skipped_files++; return null; }
+}
+
+// Overlap small file reads but stream a large log on its own. Yield results in
+// newest-first order even when an older, shorter copy finishes reading first.
+async function* transcripts(provider, files, coverage) {
+  const small = 128 * 1024;
+  for (let i = 0; i < files.length;) {
+    let end = i + 1;
+    if (files[i].stat.size <= small) {
+      while (end < files.length && end - i < 6 && files[end].stat.size <= small) end++;
+    }
+    const batch = await Promise.all(files.slice(i, end).map((file) => readTranscript(provider, file, coverage)));
+    for (const data of batch) if (data) yield data;
+    i = end;
+  }
+}
+
 // metas: session id -> { cwd, title, codexId, agents }, from the transcripts read.
 async function scan(provider, root, since, now, coverage, metas) {
   const files = (await filesIn(root, since, coverage)).sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
   if (files.length > MAX_FILES) coverage.truncated = true;
   const result = [];
-  for (const { file, stat } of files.slice(0, MAX_FILES)) {
-    if (stat.size > MAX_BYTES) { coverage.skipped_files++; continue; }
-    let cached = fileCache.get(file);
-    if (!cached || cached.mtime !== stat.mtimeMs || cached.size !== stat.size) {
-      try {
-        const state = { truncated: false }, meta = {};
-        const lines = transcriptLines(file, state);
-        const owner = sessionFile(provider, file);
-        const session = digest(`${provider}|${owner.file}`);
-        const items = await (provider === "claude" ? claudeRows(lines, meta) : codexRows(lines, meta));
-        cached = { mtime: stat.mtimeMs, size: stat.size, truncated: state.truncated, session, agent: owner.agent, meta,
-          items: items.map((item) => ({ ...item, provider, session })) };
-        cacheFile(file, cached);
-      } catch { coverage.skipped_files++; continue; }
-      await yieldTurn();
-    }
+  for await (const cached of transcripts(provider, files.slice(0, MAX_FILES), coverage)) {
     if (cached.truncated) coverage.truncated = true;
     let used = false;
     for (const item of cached.items) if (Number.isFinite(item.t) && item.t >= since && item.t <= now) { result.push(item); used = true; }
@@ -167,10 +197,13 @@ async function scan(provider, root, since, now, coverage, metas) {
   }
   return result;
 }
-const TOKEN_FIELDS = ["input", "output", "cache_read", "cache_write", "reasoning"];
 // cost: USD at list prices of the responses that have one; unpriced: tokens of those that do not.
 function add(target, item) {
-  for (const field of TOKEN_FIELDS) target[field] += item[field];
+  target.input += item.input;
+  target.output += item.output;
+  target.cache_read += item.cache_read;
+  target.cache_write += item.cache_write;
+  target.reasoning += item.reasoning;
   const tokens = item.input + item.output + item.cache_read + item.cache_write;
   target.total += tokens; target.turns++;
   if (item.cost == null) target.unpriced += tokens; else target.cost += item.cost;
@@ -194,42 +227,44 @@ function folderName(cwd) {
   return path.win32.basename(path.posix.basename(trimmed)) || trimmed || cwd;
 }
 const finish = (x) => ({ ...x, cost: round(x.cost), priced: x.unpriced === 0 });
-function dayKey(t) { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
-async function scanTokens({ days = 7, claudeDir = claudeConfigDir, codexDir = codexHome, now = Date.now } = {}) {
+function dayKey(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+async function scanTokens({ days = 7, enabled = {}, claudeDir = claudeConfigDir, codexDir = codexHome, now = Date.now } = {}) {
   const nowMs = typeof now === "function" ? now() : now;
   const numDays = [1, 7, 14, 30].includes(Number(days)) ? Number(days) : 7;
-  // The period is whole local calendar days ending today, so every bar covers a full day.
-  const today = new Date(nowMs), firstDay = new Date(today.getFullYear(), today.getMonth(), today.getDate() - numDays + 1), since = firstDay.getTime();
-  const coverage = { providers: ["claude", "codex"], skipped_files: 0, truncated: false };
+  const today = new Date(nowMs), since = periodStart(nowMs, numDays);
+  const firstDay = new Date(since);
+  firstDay.setHours(0, 0, 0, 0);
+  const coverage = { providers: ["claude", "codex"].filter((id) => enabled[id] !== false), skipped_files: 0, truncated: false };
   const root = (value) => typeof value === "function" ? value() : value;
   // Files are newest first, so the copy in the resumed session is the one kept.
   const seenKeys = new Set(), metas = new Map();
-  const claude = (await scan("claude", path.join(root(claudeDir), "projects"), since, nowMs, coverage, metas))
+  const claude = enabled.claude === false ? [] : (await scan("claude", path.join(root(claudeDir), "projects"), since, nowMs, coverage, metas))
     .filter((i) => !i.key || (!seenKeys.has(i.key) && seenKeys.add(i.key)));
-  const items = [...claude, ...await scan("codex", path.join(root(codexDir), "sessions"), since, nowMs, coverage, metas)];
-  const titles = await codexTitles(root(codexDir));
+  const items = enabled.codex === false ? claude : [...claude, ...await scan("codex", path.join(root(codexDir), "sessions"), since, nowMs, coverage, metas)];
+  const titles = enabled.codex === false ? new Map() : await codexTitles(root(codexDir));
   const summary = empty(), byProvider = { claude: empty(), codex: empty() }, models = new Map(), sessions = new Map(), daily = new Map();
   const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, label: `${hour}:00`, tokens: 0, turns: 0 }));
-  for (const raw of items) {
-    const item = { ...raw, cost: costOf(raw.provider, raw.model, raw) };
+  for (const item of items) {
     add(summary, item); add(byProvider[item.provider], item);
-    const key = `${item.provider}:${item.model}`, date = dayKey(item.t);
+    const instant = new Date(item.t);
+    const key = `${item.provider}:${item.model}`, date = dayKey(instant);
     const m = models.get(key) || { ...empty(), id: digest(key), provider: item.provider, model: item.model, days: new Map(), sessions: new Set() };
     add(m, item); m.sessions.add(item.session);
     const md = m.days.get(date) || { ...empty(), date }; add(md, item); m.days.set(date, md); models.set(key, m);
-    const d = daily.get(date) || { ...empty(), date, label: new Date(item.t).toLocaleDateString(undefined, { month: "short", day: "numeric" }) };
+    const d = daily.get(date) || { ...empty(), date, label: instant.toLocaleDateString(undefined, { month: "short", day: "numeric" }) };
     add(d, item); daily.set(date, d);
     const session = sessions.get(item.session) || { ...empty(), id: item.session, provider: item.provider, first: item.t, last: item.t, models: new Map() };
     add(session, item); session.first = Math.min(session.first, item.t); session.last = Math.max(session.last, item.t);
-    const sm = session.models.get(key) || { ...empty(), id: digest(key), model: item.model };
+    const sm = session.models.get(key) || { ...empty(), id: m.id, model: item.model };
     add(sm, item); session.models.set(key, sm); sessions.set(item.session, session);
-    hourly[new Date(item.t).getHours()].tokens += item.input + item.output + item.cache_read + item.cache_write;
-    hourly[new Date(item.t).getHours()].turns++;
+    const hour = hourly[instant.getHours()];
+    hour.tokens += item.input + item.output + item.cache_read + item.cache_write;
+    hour.turns++;
   }
   const prompt = summary.input + summary.cache_read + summary.cache_write;
   summary.cache_efficiency_pct = prompt > 0 ? Math.round(summary.cache_read / prompt * 1000) / 10 : 0;
   for (let day = new Date(firstDay); day <= today; day.setDate(day.getDate() + 1)) {
-    const date = dayKey(day.getTime());
+    const date = dayKey(day);
     if (!daily.has(date)) daily.set(date, { ...empty(), date, label: day.toLocaleDateString(undefined, { month: "short", day: "numeric" }) });
   }
   summary.avg_turn_tokens = summary.turns ? Math.round(summary.total / summary.turns) : 0;
@@ -237,7 +272,7 @@ async function scanTokens({ days = 7, claudeDir = claudeConfigDir, codexDir = co
   const pricing = { basis: "API list prices", checked: PRICES_CHECKED, unpriced_tokens: summary.unpriced,
     priced_pct: summary.total ? Math.round((summary.total - summary.unpriced) / summary.total * 1000) / 10 : 100 };
   return { days: numDays, summary: finish(summary), coverage, pricing,
-    by_provider: { claude: finish(byProvider.claude), codex: finish(byProvider.codex) },
+    by_provider: Object.fromEntries(coverage.providers.map((id) => [id, finish(byProvider[id])])),
     // Cumulative per model: every session that used it, and what an average session spent on it.
     by_model: [...models.values()].map(({ days, sessions: used, ...m }) => ({ ...finish(m), cached: m.cache_read,
       pct: summary.total ? Math.round(m.total / summary.total * 100) : 0, sessions: used.size,
@@ -260,12 +295,24 @@ const iso = (t) => (Number.isFinite(t) ? new Date(t).toISOString() : "");
 function modelExport(tokens, format, selected = "all") {
   const all = !selected || selected === "all";
   const models = (tokens?.by_model || []).filter((m) => all || m.id === selected);
-  const sessions = (tokens?.by_session || []).map((s) => ({ ...s, models: (s.models || []).filter((m) => all || m.id === selected) }))
-    .filter((s) => s.models.length);
+  const sessions = (tokens?.by_session || []).flatMap((s) => {
+    const included = (s.models || []).filter((m) => all || m.id === selected);
+    if (!included.length) return [];
+    if (all) return [s];
+    const total = included.reduce((sum, m) => sum + m.total, 0);
+    const cost = round(included.reduce((sum, m) => sum + (m.cost || 0), 0));
+    return [{ ...s, models: included, total, cost, priced: included.every((m) => m.priced) }];
+  });
   const name = (s) => ({ provider: s.provider, session: s.id, folder: s.folder, title: s.title, first: iso(s.first), last: iso(s.last) });
   if (format === "models-json") {
+    let pricing = tokens?.pricing;
+    if (!all && pricing) {
+      const total = models.reduce((sum, m) => sum + m.total, 0);
+      const unpriced = models.reduce((sum, m) => sum + (m.unpriced || 0), 0);
+      pricing = { ...pricing, unpriced_tokens: unpriced, priced_pct: total ? Math.round((total - unpriced) / total * 1000) / 10 : 100 };
+    }
     return JSON.stringify({ unit: "observed_tokens", cost_unit: "USD at API list prices; subscription plans are not billed per token", days: tokens?.days,
-      coverage: tokens?.coverage, pricing: tokens?.pricing, by_model: models,
+      coverage: tokens?.coverage, pricing, by_model: models,
       by_session: sessions.map((s) => ({ ...name(s), agents: s.agents, total: s.total, cost: s.cost, priced: s.priced, models: s.models })) }, null, 2);
   }
   const fields = (m) => [m.turns, m.total, m.input, m.cache_read, m.cache_write, m.output, m.reasoning, usd(m)];

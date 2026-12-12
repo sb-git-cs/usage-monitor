@@ -118,6 +118,48 @@ test("Insights lists closed sessions and forwards Resume only from its own rende
   assert.equal((await handles["insights:get"](broken.own, 7)).recent_sessions.length, 0, "a failing watcher does not break the page");
 });
 
+test("Insights skips transcript scans for device tabs and discards a scan from before a provider change", async () => {
+  const scans = [];
+  let resolveFirst;
+  const slow = new Promise((resolve) => { resolveFirst = resolve; });
+  const module = load("src/insights-window.js", {
+    electron: { app: { getVersion: () => "test" }, ipcMain: { handle() {} }, nativeTheme: {} },
+    "./tokens": { scanTokens({ enabled }) {
+      scans.push(enabled);
+      return scans.length === 1 ? slow : { summary: { total: 8 }, by_model: [{ provider: "claude" }] };
+    } },
+  }, ["view"]);
+  const cfg = { providers_enabled: {} };
+  const events = [{ title: "Usage Monitor — Codex", at: Date.now() }, { title: "Other", at: Date.now(), provider: "codex" },
+    { title: "Last week", at: Date.now() - 8 * 86400000 }];
+  module.init({ cfg, insights: { report: () => [], budgetView: () => ({}), data: { events, lastSuccess: {} } } });
+  for (const tab of ["battery", "network", "alerts", "diagnostics", "burn"]) await module.view(7, tab);
+  assert.equal(scans.length, 0);
+  assert.equal((await module.view(7, "alerts")).events.length, 2);
+  assert.equal((await module.view(14, "alerts")).events.length, 3);
+  const view = module.view(7, "tokens");
+  await Promise.resolve();
+  assert.equal(scans.length, 1);
+  cfg.providers_enabled.codex = false;
+  module.providersChanged();
+  resolveFirst({ by_model: [{ provider: "codex" }] });
+  const fresh = await view;
+  assert.deepEqual(fresh.tokens.by_model, [{ provider: "claude" }]);
+  const refreshed = await module.view(7, "tokens", fresh.tokenRevision);
+  assert.equal(refreshed.tokensUnchanged, true);
+  assert.equal(refreshed.tokens, null, "a cached refresh doesn't transfer the table a second time");
+  const switched = await module.view(7, "sessions", fresh.tokenRevision);
+  assert.equal(switched.tokensUnchanged, false, "a different tab needs its own fields");
+  assert.equal(switched.tokens.summary.total, 8);
+  assert.deepEqual(scans[1], { codex: false, claude: true });
+  assert.deepEqual((await module.view(7, "alerts")).events, []);
+  assert.equal((await module.view(7, "overview")).tokens.summary.total, 8);
+  assert.equal(scans.length, 2, "the new selection reuses its own scan");
+  module.providersChanged();
+  assert.equal((await module.view(7, "tokens", fresh.tokenRevision)).tokensUnchanged, false);
+  assert.equal(scans.length, 3);
+});
+
 test("Insights accepts the automatic text size", async () => {
   const handles = {};
   let win;

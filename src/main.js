@@ -773,9 +773,12 @@ function refreshFileCounts() {
 }
 
 // An event in Insights, plus a notification unless quiet hours or a snooze mute it.
-function notify(title, body) {
+function notify(title, body, provider) {
+  if (provider && !providerOn(provider)) return;
   const muted = config.inQuietHours(cfg) || insights.isSnoozed();
-  insights.event(title, body, muted ? "suppressed" : Notification.isSupported() ? "requested" : "unsupported");
+  const delivery = muted ? "suppressed" : Notification.isSupported() ? "requested" : "unsupported";
+  if (provider) insights.event(title, body, delivery, provider);
+  else insights.event(title, body, delivery);
   if (!muted && Notification.isSupported()) new Notification({ title, body, silent: true }).show();
 }
 
@@ -787,7 +790,7 @@ function sessionResumed(session, attempt) {
   const body = attempt.sent
     ? `${where}: typed "${sessions.RESUME_TEXT}" after the usage limit reset.`
     : `${where}: ${attempt.error || "the terminal did not accept input"}.`;
-  notify(title, body);
+  notify(title, body, session.tool);
 }
 
 function setAutoResume(enabled) {
@@ -803,7 +806,7 @@ function setAutoResume(enabled) {
 // from the log's fixed table; the id was checked when it was recorded and again by resumeCommand.
 function resumeSession(key) {
   const entry = typeof key === "string" && sessionLog ? sessionLog.get(key) : null;
-  if (!entry) return { ok: false, error: "That session is no longer listed." };
+  if (!entry || !providerOn(entry.tool)) return { ok: false, error: "That session is no longer listed." };
   const where = `${entry.label} · ${entry.name}`;
   // A session with no id of its own runs under a different key than its log entry, so the log's
   // own open state is checked too.
@@ -826,13 +829,13 @@ function resumeSession(key) {
     opened = godmodeLaunch.open(entry.tool, {
       cwd: entry.cwd,
       command,
-      onError: (err) => notify("Couldn't resume a session", `${where}: ${err && err.message ? err.message : "the terminal did not start"}.`),
+      onError: (err) => notify("Couldn't resume a session", `${where}: ${err && err.message ? err.message : "the terminal did not start"}.`, entry.tool),
     });
   } catch (err) {
     opened = { ok: false, error: err && err.message };
   }
   if (!opened || !opened.ok) return { ok: false, error: (opened && opened.error) || "Couldn't open a terminal." };
-  insights.event("Session resumed from the panel", where, "Not notified");
+  insights.event("Session resumed from the panel", where, "Not notified", entry.tool);
   // The reopened session shows in the running list once its process has started.
   setTimeout(() => sessionWatch && sessionWatch.refresh(), 4000).unref?.();
   return { ok: true, message: `Opening ${where} in a terminal…` };
@@ -888,7 +891,7 @@ function lastRecent() {
 function resumeLastSession() {
   const last = lastRecent();
   const result = last ? resumeSession(last.key) : null;
-  if (result && !result.ok) notify("Couldn't resume a session", result.error);
+  if (result && !result.ok) notify("Couldn't resume a session", result.error, last.tool);
 }
 
 function buildMenu() {
@@ -1128,6 +1131,7 @@ function watchForSignIn() {
 }
 
 async function beginAccountSwitch(provider, accountId) {
+  if (!providerOn(provider)) return { ok: false, error: "Enable this tool in Settings first." };
   if (!ACCOUNT_TOOLS.includes(provider)) return { ok: false, error: "Unknown tool" };
   const row = accounts.list().find((item) => item.id === provider);
   const name = row ? row.label : "The meters";
@@ -1185,7 +1189,7 @@ function forgetAccount(provider, accountId) {
 }
 
 function askAccountSwitch(provider, accountId) {
-  if (!ACCOUNT_TOOLS.includes(provider)) return;
+  if (!ACCOUNT_TOOLS.includes(provider) || !providerOn(provider)) return;
   if (accountId && !accounts.hasChoice(provider, accountId)) return;
   const row = accounts.list().find((item) => item.id === provider);
   const name = row ? row.label : provider;
@@ -1239,13 +1243,15 @@ async function phoneTokens() {
   const tokens = {};
   await Promise.all(Object.entries(tools).map(async ([id, adapter]) => {
     try {
+      if (!providerOn(id)) return;
       const token = await adapter.linkToken(cfg);
       if (token && token.access_token) tokens[id] = { ...token, subscription_regime: cfg.subscription_regime };
     } catch {
       /* that tool is not signed in */
     }
   }));
-  return tokens;
+  // A switch can change while another adapter is still reading.
+  return Object.fromEntries(Object.entries(tokens).filter(([id]) => providerOn(id)));
 }
 
 function refreshAccounts() {
@@ -1401,7 +1407,10 @@ function applySettings(patch) {
     }
     if (changed) {
       // Off: the reading and the sessions go from every window at once. On: a placeholder until the poll answers.
-      const kept = (latest?.providers || []).filter((p) => providerOn(p.id));
+      const kept = (latest?.providers || []).filter((p) => providerOn(p.id) && (!p.pool_reader || providerOn(p.pool_reader)));
+      const replacePool = cfg.subscription_regime === "combined" && providerOn("x_subscription") &&
+        !kept.some((p) => p.id === "x_subscription");
+      if (replacePool) kept.push(...consolidate([], "combined"));
       const missing = turnedOn.flatMap((id) => {
         if (kept.some((p) => p.id === id)) return [];
         if (cfg.subscription_regime === "combined" && ["grok", "cursor"].includes(id)) return kept.some((p) => p.id === "x_subscription") ? [] : consolidate([], "combined");
@@ -1409,10 +1418,10 @@ function applySettings(patch) {
       });
       latest = present({ subscription_regime: cfg.subscription_regime, ...latest, providers: [...kept, ...missing] });
       broadcast(latest);
-      if (turnedOn.length) {
-        refreshAccounts();
-        if (poll) poll.refresh();
-      }
+      insightsWindow.providersChanged?.();
+      filesWindow.providersChanged?.();
+      if (turnedOn.length) refreshAccounts();
+      if ((turnedOn.length || replacePool) && poll) poll.refresh();
       if (sessionWatch) {
         broadcastSessions(sessionWatch.view());
         if (turnedOn.length) sessionWatch.refresh();
@@ -1688,9 +1697,17 @@ function wireIpc() {
   });
   ipcMain.on("usage://drag-end", () => finishDrag());
   ipcMain.on("usage://flyout-hide", () => hideFlyout(true));
-  ipcMain.on("usage://flyout-toggle", () => {
-    if (flyout && flyout.isVisible() && !flyoutStaysOpen()) hideFlyout(true);
-    else showFlyout();
+  ipcMain.on("usage://flyout-toggle", (event, target) => {
+    if (flyout && flyout.isVisible() && !flyoutStaysOpen()) return hideFlyout(true);
+    showFlyout();
+    if (!chips || event?.sender !== chips.webContents || !flyout) return;
+    if (target !== "sessions" && target !== "x_subscription" && !PROVIDERS.some((p) => p.id === target)) return;
+    const win = flyout;
+    const focus = () => {
+      if (!win.isDestroyed() && win.isVisible()) win.webContents.send("usage://focus-card", target);
+    };
+    if (win.webContents.isLoading()) win.webContents.once("did-finish-load", focus);
+    else focus();
   });
   ipcMain.on("usage://flyout-toggle-pin", () => setFlyoutPinned(!cfg.flyout_pinned));
   ipcMain.on("usage://flyout-toggle-dock", () => setFlyoutDocked(!cfg.flyout_docked));
@@ -1750,7 +1767,7 @@ function wireIpc() {
     if (!fromFlyout(e) || (key != null && (typeof key !== "string" || key.length > 200))) return;
     filesWindow.open(key || undefined);
   });
-  ipcMain.handle("usage://get-battery", () => batteryView());
+  ipcMain.handle("usage://get-battery", (event) => event.sender === chips?.webContents ? { latest: batteryHistory?.latest } : batteryView());
   ipcMain.on("usage://open-battery", () => {
     showFlyout();
     const win = flyout;
@@ -1780,6 +1797,7 @@ function wireIpc() {
   });
   ipcMain.handle("settings:account-keep", async (e, provider) => {
     if (!fromSettings(e)) return null;
+    if (!providerOn(provider)) return { ok: false, message: "Enable this tool in Settings first." };
     const result = await accounts.keep(typeof provider === "string" ? provider : "");
     if (result.ok && latest) {
       latest = present(latest);
@@ -1892,7 +1910,7 @@ if (!gotLock) {
     applyTheme();
     insights = new Insights();
     batteryHistory = new batteryUsage.BatteryHistory();
-    insightsWindow.init({ cfg, insights, battery: batteryHistory, snapshot: () => latest, network: () => netUsage.summary(),
+    insightsWindow.init({ cfg, insights, providerOn, battery: batteryHistory, snapshot: () => latest, network: () => netUsage.summary(),
       sessions: () => latestSessions, resume: resumeSession,
       save: () => { const saved = config.save(cfg); applyTheme(); broadcastPrefs(); sendSettings(); if (latest) broadcast(latest); return saved; },
       refresh: () => poll && poll.refresh(), openNetwork: () => netUsage.openWindow(), openSettings,
@@ -1937,7 +1955,7 @@ if (!gotLock) {
       options: { cacheFile: path.join(cacheDir(), "session-files.json") }, idleMs: 90_000, name: "session files",
     });
     sessionFiles = {
-      scan: (opts) => filesScans.call("scan", opts).then((result) => {
+      scan: (opts) => filesScans.call("scan", { ...opts, enabled: { ...cfg.providers_enabled } }).then((result) => {
         filesScans.call("flush").catch(() => {});
         return result;
       }),
@@ -1964,8 +1982,9 @@ if (!gotLock) {
     createTray();
     if (SMOKE_REPORT) smoke.run();
     else startUpdater();
-    batteryPoll = batteryUsage.start(batteryHistory, () => {
-      for (const win of [chips, flyout]) if (win && !win.isDestroyed()) win.webContents.send("usage://battery", batteryView());
+    batteryPoll = batteryUsage.start(batteryHistory, (latest) => {
+      if (chips && !chips.isDestroyed()) chips.webContents.send("usage://battery", { latest });
+      if (flyout && !flyout.isDestroyed()) flyout.webContents.send("usage://battery", batteryView());
     });
     powerMonitor.on("suspend", () => batteryPoll.setPaused(true));
     powerMonitor.on("resume", () => batteryPoll.setPaused(false));
@@ -2018,7 +2037,7 @@ if (!gotLock) {
         threshold: cfg.alert_threshold,
         forecastAlerts: cfg.forecast_alerts,
         quiet: config.inQuietHours(cfg) || insights.isSnoozed(),
-        onEvent: (title, body, delivery) => insights.event(title, body, delivery),
+        onEvent: (title, body, delivery, provider) => insights.event(title, body, delivery, provider),
         onClick: () => showFlyout(),
       });
     });

@@ -25,12 +25,12 @@ function lookbackMs(kind) {
   return kind === "five_hour" || kind === "daily" ? 3600000 : 21600000;
 }
 
-function analyzeBurn(seriesList = [], now = Date.now) {
+function analyzeBurn(seriesList = [], now = Date.now, { paceOnly = false } = {}) {
   const nowMs = typeof now === "function" ? now() : now;
   const windows = [];
 
   for (const s of seriesList) {
-    if (!s || !Array.isArray(s.points) || !s.points.length) continue;
+    if (!s || s.current === false || !Array.isArray(s.points) || !s.points.length) continue;
     // Points of earlier reset cycles would turn the drop at the reset into a falling pace.
     const cycle = s.points.at(-1).cycle;
     const pts = s.points.filter((p) => p.cycle === cycle);
@@ -66,22 +66,7 @@ function analyzeBurn(seriesList = [], now = Date.now) {
     else if (burnRate > 0.2) status = "sustainable";
     else if (burnRate < -0.2) status = "cooling";
 
-    // 24h delta
-    const dayAgo = nowMs - 86400000;
-    const pts24 = pts.filter((p) => p.t >= dayAgo);
-    const delta24 = pts24.length >= 2 ? Math.round(last.used - pts24[0].used) : 0;
-
-    // Peak rate in series
-    let peakRate = burnRate;
-    if (pts.length >= 3) {
-      for (let i = 0; i < pts.length - 2; i++) {
-        const seg = pts.slice(i, i + 4);
-        const r = slopePerHour(seg);
-        if (r > peakRate) peakRate = Math.round(r * 10) / 10;
-      }
-    }
-
-    windows.push({
+    const window = {
       id: s.id,
       provider: s.provider,
       label: s.label,
@@ -95,9 +80,19 @@ function analyzeBurn(seriesList = [], now = Date.now) {
       runway_hours: runwayHours,
       will_exhaust: willExhaust,
       status,
-      delta_24h: delta24,
-      peak_rate: Math.max(peakRate, burnRate),
-    });
+    };
+    // The live cards need only the current pace. Historical comparisons need a full series.
+    if (!paceOnly) {
+      const first = pts.find((p) => p.t >= nowMs - 86400000);
+      window.delta_24h = first ? Math.round(last.used - first.used) : 0;
+      let peakRate = burnRate;
+      for (let i = 0; i < pts.length - 2; i++) {
+        const r = slopePerHour(pts.slice(i, i + 4));
+        if (r > peakRate) peakRate = Math.round(r * 10) / 10;
+      }
+      window.peak_rate = Math.max(peakRate, burnRate);
+    }
+    windows.push(window);
   }
 
   // Sort by highest risk, then highest utilization
@@ -170,6 +165,7 @@ function computeHealth(windows = [], events = [], now = Date.now) {
     });
   }
 
+  if (!windows.length) return { score: null, label: "No current readings", grade: null, recommendations };
   return { score, label, grade, recommendations };
 }
 

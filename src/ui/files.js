@@ -344,6 +344,7 @@ $("days").addEventListener("change", () => {
 $("refresh").addEventListener("click", () => load(true));
 $("retry").addEventListener("click", () => load(false));
 
+api.onProviders(() => load(false));
 api.onSelect((key) => {
   if (view && view.sessions.some((s) => s.key === key)) {
     selectKey(key);

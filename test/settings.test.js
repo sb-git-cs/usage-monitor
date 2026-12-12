@@ -273,8 +273,10 @@ test("resuming a session opens its command in its folder and tells the list to r
   assert.deepEqual(opens[0].deps.command, { label: "Claude Code", title: "Claude Code · Fix the bug", file: "claude", args: ["--resume", entry.id] });
   assert.equal(events.length, 1);
   assert.equal(events[0][0], "Session resumed from the panel");
+  assert.equal(events[0][3], "claude");
   opens[0].deps.onError(new Error("spawn failed"));
   assert.equal(events.at(-1)[0], "Couldn't resume a session");
+  assert.equal(events.at(-1)[3], "claude");
   assert.match(events.at(-1)[1], /Fix the bug: spawn failed\./);
   assert.equal(calls.refresh, 0, "the running list is refreshed after the terminal had time to start");
 });

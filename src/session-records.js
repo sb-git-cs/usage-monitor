@@ -13,7 +13,7 @@ const CLAUDE_HEAD = 512 * 1024;
 const SMALL_HEAD = 64 * 1024;
 const CODEX_DAYS = 30;
 // One module per newer tool in ./records, each read({ entry, home, platform, now }) -> rows.
-const TOOL_READERS = ["windsurf", "kiro", "amp", "opencode", "qwen", "kimi"].map((id) => require(`./records/${id}`));
+const TOOL_READERS = ["windsurf", "kiro", "amp", "opencode", "qwen", "kimi"].map((id) => [id, require(`./records/${id}`)]);
 const UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 
 function copilotHome() {
@@ -453,17 +453,20 @@ function createRecordReader({
     return out;
   }
 
-  function read() {
+  function read(enabled = () => true) {
     used = new Set();
     const out = [];
-    for (const store of [claude, codex, grok, cursor, antigravity, gemini, copilot]) {
+    for (const [tool, store] of [["claude", claude], ["codex", codex], ["grok", grok], ["cursor", cursor],
+      ["gemini", antigravity], ["gemini", gemini], ["copilot", copilot]]) {
+      if (!enabled(tool)) continue;
       try {
         out.push(...newest(store()));
       } catch {
         /* one unreadable store never hides the others */
       }
     }
-    for (const mod of TOOL_READERS) {
+    for (const [id, mod] of TOOL_READERS) {
+      if (!enabled(id)) continue;
       try {
         out.push(...newest(mod.read({ entry, home, platform, now: now() })));
       } catch {

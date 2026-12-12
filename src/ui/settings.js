@@ -263,6 +263,7 @@ function renderDisplay(display) {
   setValue($("theme"), display.theme);
   setValue($("scale"), display.scale);
   setValue($("compact"), display.compact);
+  setValue($("riskFirst"), !!display.riskFirst);
   const order = [...(display.order || []).filter((id) => PLAN_IDS.includes(id)), ...PLAN_IDS.filter((id) => !(display.order || []).includes(id))];
   const hidden = display.hidden || [];
   const list = $("displayProviders");
@@ -434,6 +435,7 @@ function bind() {
   $("openNetwork").addEventListener("click", () => api.openNetwork());
   $("theme").addEventListener("change", (e) => save({ display: { theme: e.target.value } }));
   $("scale").addEventListener("change", (e) => save({ display: { scale: e.target.value === "auto" ? "auto" : Number(e.target.value) } }));
+  $("riskFirst").addEventListener("change", (e) => save({ display: { riskFirst: e.target.checked } }));
   $("compact").addEventListener("change", (e) => save({ display: { compact: e.target.checked } }));
   bindNav();
 }

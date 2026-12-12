@@ -40,77 +40,68 @@ html.fit, html.fit body {
 html.fit .chips { pointer-events: auto; }
 .brand-mark { width: 13px; height: 13px; flex: 0 0 13px; display: block; }
 .chips {
-  display: inline-flex; align-items: stretch; gap: 5px; padding: 3px 5px 3px 3px;
-  height: 46px;
-  width: max-content;
-  white-space: nowrap;
-  background: rgba(17, 24, 39, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 8px;
-  box-shadow: none;
+  --text: #f0f5ff;
+  --muted: #a8b9cf;
+  --divider: #334055;
+  --well: #1d293b;
+  --hover: #2a3a52;
+  --ok: #49d9b0;
+  --warning: #ff8386;
+  --alert-ink: #ffb6b8;
+  --amber: #ffcd78;
+  --net-rx: #6bbeff;
+  --net-tx: #b29aff;
+  display: inline-flex; align-items: stretch; width: max-content; height: 46px;
+  gap: 3px; padding: 2px 5px 2px 2px; border: 1px solid var(--divider);
+  border-radius: 9px; background: #101927; color: var(--text); white-space: nowrap;
+  font-size: 10.5px; font-weight: 650; font-variant-numeric: tabular-nums;
 }
-.chips.docked {
-  padding: 2px 5px 2px 3px;
-  gap: 3px;
-  background: rgba(17, 24, 39, 0.94);
-  border-color: rgba(255, 255, 255, 0.16);
-  border-radius: 6px;
+.chips.light {
+  --text: #14283e;
+  --muted: #485e76;
+  --divider: #c6d3e3;
+  --well: #e7eef7;
+  --hover: #d5e4f8;
+  --ok: #008267;
+  --warning: #ce3547;
+  --alert-ink: #ac2338;
+  --amber: #945000;
+  --net-rx: #1768bd;
+  --net-tx: #7048c5;
+  --claude: #b34a2a; --codex: #1264ac; --gemini: #484cc4; --grok: #424e63;
+  --cursor: #805910; --copilot: #6d3cbc; --windsurf: #0f766e; --kiro: #a21caf;
+  --amp: #be123c; --opencode: #4d7c0f; --qwen: #9a3412; --kimi: #0369a1;
+  background: #f8faff;
 }
-.chips.popped {
-  padding: 3px 6px 3px 4px;
-  border-radius: 8px;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+.chips.docked.fill {
+  height: var(--fill-h); gap: 2px; border-radius: 0; border-width: 0 1px;
 }
-.chips.docked #root { gap: 3px; }
-.chips.docked .pct-icon {
-  height: 22px;
-  min-width: max-content;
-  padding: 0 5px;
-  font-size: 11px;
-  border-radius: 5px;
-  gap: 3px;
-  background: rgba(17, 24, 39, 0.7);
+.chips.popped { box-shadow: 0 8px 22px rgb(0 0 0 / 32%); }
+.chips #root:empty { display: none; }
+.chips button {
+  appearance: none; font: inherit; line-height: 1; font-variant-numeric: tabular-nums;
+  color: inherit; border: 0; border-radius: 4px; background: transparent;
+  cursor: pointer; white-space: nowrap; min-height: 0;
 }
-.chips.docked .chip-grip {
-  width: 7px;
-  height: 12px;
-  margin: 0 1px;
-  opacity: 0.4;
-}
+button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--codex); outline-offset: 2px; }
+.chips button:focus-visible { outline-offset: -2px; }
 .chip-grip {
-  align-self: center;
-  width: 10px; height: 18px; flex: 0 0 10px;
-  cursor: grab;
-
-  background: repeating-linear-gradient(
-    to bottom,
-    rgba(255,255,255,0.35) 0 2px,
-    transparent 2px 5px
-  );
-  opacity: 0.55;
-  border-radius: 2px;
-  margin: 0 2px;
+  width: 9px; align-self: center; height: 16px; margin: 0 1px;
+  cursor: grab; opacity: .6;
+  background: radial-gradient(circle, var(--muted) 1px, transparent 1.3px) center / 4px 5px;
 }
-.chips.docked .chip-grip { opacity: 0.35; }
-.chips #root {
-  display: grid; grid-template-rows: repeat(2, minmax(0, 1fr));
-  grid-auto-flow: column; grid-auto-columns: minmax(52px, max-content); gap: 2px 3px;
+.chip-grip:hover { opacity: 1; }
+.chip-grip:active { cursor: grabbing; }
+.chips #root, .system-chips {
+  display: grid; grid-template-rows: repeat(2, minmax(0, 1fr)); grid-auto-flow: column; gap: 2px;
 }
-.chips .pct-icon, .chips.docked .pct-icon {
-  height: 100%; min-height: 0; padding: 0 4px; border-radius: 4px; font-size: 10px; gap: 3px;
+.chips #root { grid-auto-columns: minmax(52px, max-content); }
+.chips .pct-icon {
+  position: relative; overflow: hidden; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 5px; gap: 3px; background: var(--well); min-width: max-content;
 }
-.pct-icon {
-  height: 22px; min-width: max-content; padding: 0 7px; border-radius: 6px;
-  background: rgba(17, 24, 39, 0.7); border: 1px solid rgba(75, 85, 99, 0.85);
-  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-  font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer;
-  white-space: nowrap; flex: 0 0 auto;
-}
-.pct-icon .who {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 13px; height: 13px; flex: 0 0 13px;
-}
-.pct-icon .who .brand-mark { width: 12px; height: 12px; }
+.pct-icon .who { display: inline-flex; align-items: center; justify-content: center; }
+.pct-icon .who .brand-mark { width: 12px; height: 12px; flex-basis: 12px; }
 .pct-icon[data-id="claude"] .who { color: var(--claude); }
 .pct-icon[data-id="codex"] .who { color: var(--codex); }
 .pct-icon[data-id="gemini"] .who { color: var(--gemini); }
@@ -123,127 +114,74 @@ html.fit .chips { pointer-events: auto; }
 .pct-icon[data-id="opencode"] .who { color: var(--opencode); }
 .pct-icon[data-id="qwen"] .who { color: var(--qwen); }
 .pct-icon[data-id="kimi"] .who { color: var(--kimi); }
-.pct-icon.red { color: #fecaca; border-color: #ef4444; }
-.pct-icon.green { color: #bbf7d0; border-color: #16a34a; }
-.pct-icon.gray { color: #9ca3af; border-color: #6b7280; }
-.pct-icon.stale { border-style: dashed; }
-.loading-chip {
-  color: #e5e7eb;
-  letter-spacing: 0.04em;
-  font-weight: 650;
-  animation: loading-pulse 1.2s ease-in-out infinite;
+.pct-icon[data-id="x_subscription"] .who { color: var(--grok); }
+.chips .pct-icon.red {
+  color: var(--alert-ink); background: color-mix(in srgb, var(--warning) 14%, var(--well));
 }
-@keyframes loading-pulse {
-  50% { opacity: 0.4; }
+.chips .pct-icon.gray, .chips .pct-icon.stale { color: var(--muted); }
+.pct-icon.stale { outline: 1px dashed var(--muted); outline-offset: -1px; }
+.pct-icon:where(:not(.gray):not(.stale))::after {
+  content: ""; position: absolute; bottom: 0; left: 0; height: 2px; width: var(--used, 0%);
+  background: var(--ok); pointer-events: none;
 }
-
-/* network speed on the strip */
-.net-chip {
-  height: 22px; padding: 0 7px; border-radius: 6px;
-  background: rgba(17, 24, 39, 0.7); border: 1px solid rgba(75, 85, 99, 0.85); color: #e5e7eb;
-  display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto;
-  font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer;
+.pct-icon.red:not(.other-limit)::after { background: var(--warning); }
+/* A corner flag distinguishes alerts on a different window from the percentage shown. */
+.pct-icon.other-limit::before {
+  content: ""; position: absolute; top: 0; right: 0; border: 3px solid transparent;
+  border-top-color: var(--warning); border-right-color: var(--warning);
 }
-.net-chip[hidden] { display: none; }
-.net-chip.idle { color: #9ca3af; border-color: #6b7280; font-weight: 600; }
-.chips.docked .net-chip { padding: 0 5px; border-radius: 5px; }
-.net-arrow { font-weight: 800; }
-.net-arrow.rx { color: var(--net-rx); }
-.net-arrow.tx { color: var(--net-tx); margin-left: 3px; }
-/* Wide enough for the longest value ("1.5 MB/s", "999 KB/s"): a chip that changed width with its
-   value resized the window and re-docked the strip on every reading, which showed as a jump. */
-.net-val { display: inline-block; width: 8.6ch; min-width: 8.6ch; text-align: right; }
-/* coding sessions on the strip */
-.session-chip {
-  height: 100%; padding: 0 4px; border-radius: 4px; font-size: 10px; font-weight: 700; color: #e5e7eb;
-  background: rgba(17, 24, 39, 0.7); border: 1px solid rgba(75, 85, 99, 0.85);
-  display: grid; grid-template-columns: auto auto; grid-template-rows: repeat(2, 1fr); align-items: center; column-gap: 2px;
-  font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; flex: 0 0 auto;
+.chips .loading-chip { color: var(--muted); font-size: 10px; }
+.chips .session-chip, .chips .net-chip {
+  display: grid; grid-template-columns: auto auto; grid-template-rows: repeat(2, minmax(0, 1fr));
+  align-items: center; column-gap: 2px; padding: 0 4px; flex: none; background: var(--well);
 }
-.session-chip[hidden] { display: none; }
-.session-chip.limited { border-color: var(--amber); color: #fde68a; }
-.session-glyph { color: var(--codex); font-weight: 800; }
-.session-chip.limited .session-glyph { color: var(--amber); }
+.session-glyph { color: var(--codex); font-weight: 750; }
 .session-val { text-align: right; }
-/* A fixed width, like the net values: a tag that changed the strip's width would resize and re-dock it. */
-.session-model { grid-column: 3; grid-row: 1 / span 2; width: 7ch; min-width: 7ch; overflow: hidden; text-overflow: ellipsis; text-align: left; color: #9ca3af; font-weight: 650; font-size: 9px; }
-.session-chip.limited .session-model { color: inherit; }
-/* Docked on a horizontal taskbar: the strip is exactly as tall as the taskbar. */
-.chips.docked.fill {
-  height: var(--fill-h);
-  padding: 2px 5px 2px 3px;
-  gap: 4px;
-  border-radius: 0;
-  border-width: 0 1px;
+.chips .session-chip.limited { color: var(--amber); background: color-mix(in srgb, var(--amber) 9%, var(--well)); }
+.session-chip.limited .session-glyph { color: inherit; }
+.session-model {
+  grid-column: 3; grid-row: 1 / span 2; width: 7ch; min-width: 7ch; overflow: hidden;
+  text-overflow: ellipsis; text-align: center; color: var(--muted); font-size: 9px;
 }
-.chips.docked #root { gap: 2px 3px; }
-.chips .pct-icon .who,
-.chips .pct-icon .who .brand-mark { width: 10px; height: 10px; flex-basis: 10px; }
-.chips .net-chip {
-  height: 100%; padding: 0 5px; border-radius: 4px; font-size: 10px;
+.chips .net-chip { background: transparent; }
+.chips .net-chip.idle { display: flex; gap: 4px; color: var(--muted); }
+.net-arrow { font-weight: 800; font-size: 12px; }
+.net-arrow.rx { color: var(--net-rx); }
+.net-arrow.tx { color: var(--net-tx); }
+.net-val { width: 8.6ch; min-width: 8.6ch; text-align: right; }
+.chips .battery-chip {
+  width: 52px; flex: none; display: grid; grid-template-rows: repeat(2, minmax(0, 1fr));
+  align-items: center; justify-items: center; padding: 0 3px; border-left: 1px solid var(--divider);
 }
-.chips .net-chip:not(.idle) {
-  display: grid; grid-template-columns: auto auto; grid-template-rows: repeat(2, 1fr);
-  align-items: center; column-gap: 3px; row-gap: 0;
+.battery-chip span { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.battery-chip span:last-child { color: var(--muted); font-size: 9.5px; }
+#batteryPct { position: relative; padding-left: 16px; }
+#batteryPct::before, #batteryPct::after {
+  content: ""; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
 }
-.chips .net-chip .net-arrow.tx { margin-left: 0; }
-.chips .net-chip[hidden] { display: none; }
-.system-chips {
-  display: grid; grid-template-rows: repeat(2, minmax(0, 1fr)); grid-auto-flow: column;
-  gap: 2px 4px; padding-left: 4px; border-left: 1px solid var(--hud-border);
+#batteryPct::before {
+  width: 10px; height: 5px; border-radius: 2px; border: 1px solid currentColor;
+  background: linear-gradient(to right, currentColor var(--charge, 0%), transparent 0);
 }
-.system-chips[hidden] { display: none; }
-.system-chip {
-  display: flex; align-items: center; justify-content: space-between; gap: 3px;
-  font-size: 9px; line-height: 1; font-variant-numeric: tabular-nums;
-}
-.system-chip[hidden] { display: none; }
-.system-label { color: #9ca3af; font-size: 8px; font-weight: 650; letter-spacing: -0.01em; }
-/* Fixed: "100%" and a compact disk rate ("1.5M") fit, so a value never changes the column width. */
-.system-value { width: 4.4ch; min-width: 4.4ch; text-align: right; font-weight: 650; color: #e5e7eb; }
-.system-chip.busy .system-value { color: #fbbf24; }
+#batteryPct::after { left: 12px; width: 1px; height: 3px; background: currentColor; }
+.battery-chip.charging span { color: var(--ok); }
+.battery-chip.low span, .system-chip.busy .system-value { color: var(--amber); }
+.battery-chip.critical span { color: var(--alert-ink); }
+.system-chips { column-gap: 7px; padding-left: 6px; border-left: 1px solid var(--divider); }
+.system-chip { display: flex; align-items: center; justify-content: space-between; gap: 2px; line-height: 1; }
+.system-label { font-size: 8.5px; color: var(--muted); font-weight: 600; }
+.system-value { font-size: 10px; width: 4.4ch; min-width: 4.4ch; text-align: right; }
+.chips button:hover { background: var(--hover); }
+.chips button:active { background: color-mix(in srgb, var(--codex) 22%, var(--hover)); }
 .chips.docked.fill.short { padding-top: 0; padding-bottom: 0; }
 .chips.short #root, .chips.short .system-chips { row-gap: 0; }
-.chips.short .pct-icon { font-size: 9px; line-height: 1; }
-.chips.short .net-chip { font-size: 9px; line-height: 1; }
-.chips.short .pct-icon .who, .chips.short .pct-icon .brand-mark { width: 9px; height: 9px; flex-basis: 9px; }
-
-/* Consistent groups and readable device metrics at taskbar height. */
-.chips #root, .session-chip, .net-chip { font-variant-numeric: tabular-nums; }
-.battery-chip {
-  display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
-  align-self: stretch; width: 9ch; padding: 0 5px; border: 0; border-left: 1px solid var(--hud-border);
-  border-radius: 3px; background: transparent; color: var(--text); font: inherit;
-  font-size: 10px; line-height: 1.3; font-variant-numeric: tabular-nums; cursor: pointer;
+.chips.short button, .chips.short .system-value { font-size: 9.5px; }
+.chips.short .pct-icon .brand-mark { width: 10px; height: 10px; flex-basis: 10px; }
+.chips.short .net-arrow { font-size: 10px; }
+.chips.short .pct-icon::after { height: 1px; }
+.chips [hidden] { display: none !important; }
+@media (forced-colors: active) {
+  .chips button { border: 1px solid ButtonText; }
+  .chips .pct-icon.red { outline: 2px solid Highlight; outline-offset: -2px; }
+  .chips .pct-icon::after { background: Highlight; }
 }
-.battery-chip[hidden] { display: none; }
-.battery-chip span:last-child { color: var(--muted); font-size: 9px; }
-.battery-chip:hover { background: var(--bar-track); }
-.battery-chip.low span { color: var(--amber); }
-.battery-chip.critical span { color: var(--red); }
-.system-label { color: var(--muted); }
-.system-value { color: var(--text); }
-button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--codex); outline-offset: 2px; }
-.chips.short .battery-chip { line-height: 1.05; }
-.light .battery-chip.low span { color: #92400e; }
-.light .battery-chip.critical span { color: #b91c1c; }
-
-.chips.light { --text: #17243a; --muted: #506078; --hud-border: #b8c5d6; --bar-track: #dbe3ef; background: #f5f7fc; }
-.battery-chip span { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chips.light .pct-icon { background: #fff; }
-.chips.light .pct-icon.green { color: #166534; }
-.chips.light .pct-icon.red { color: #b91c1c; }
-.chips.light .pct-icon.gray { color: #506078; }
-.chips.light .net-chip, .chips.light .session-chip { background: #fff; color: #17243a; }
-.chips.light .session-chip.limited { color: #92400e; }
-.chips.light .session-model { color: #506078; }
-.chips.light .system-chip.busy .system-value { color: #92400e; }
-.chips.light { --grok: #57534e; --cursor: #785c0e; --copilot: #6d28d9;
-  --windsurf: #0f766e;  --kiro: #a21caf;  --amp: #be123c;  --opencode: #4d7c0f;  --qwen: #9a3412;  --kimi: #0369a1; }
-
-.chips { gap: 3px; padding-left: 2px; padding-right: 3px; }
-.chips.docked.fill { gap: 2px; padding-left: 2px; padding-right: 3px; }
-.chips.docked #root, .chips.docked.fill #root { column-gap: 2px; }
-.system-chips { gap: 2px 3px; padding-left: 3px; }
-.battery-chip { width: 7.5ch; padding-left: 4px; padding-right: 3px; }
-.chips .net-chip { padding-left: 3px; padding-right: 3px; }

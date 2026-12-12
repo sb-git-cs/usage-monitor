@@ -229,6 +229,36 @@ test("cache efficiency counts cache writes as prompt tokens", async (t) => {
   assert.equal(result.summary.cache_efficiency_pct, 66.7);
 });
 
+test("24 hours crosses local midnight and disabled transcript roots are never visited", async (t) => {
+  const f = fixture(t);
+  const now = new Date(2026, 9, 21, 0, 15).getTime();
+  const row = (minutes, count) => JSON.stringify({ type: "assistant", timestamp: new Date(now - minutes * 60000).toISOString(),
+    message: { id: String(minutes), model: "claude-sonnet", usage: { input_tokens: count } } });
+  fs.writeFileSync(path.join(f.claudeDir, "projects", "test.jsonl"),
+    [row(1441, 99), row(30, 90), row(10, 10), row(5, 50)].join("\n"));
+  const result = await scanTokens({ ...f, days: 1, now, enabled: { codex: false }, codexDir: () => assert.fail("disabled Codex") });
+  assert.equal(result.summary.total, 150);
+  assert.deepEqual(result.daily.map((d) => d.total), [90, 60]);
+  assert.deepEqual(result.coverage.providers, ["claude"]);
+  const skipped = await scanTokens({ enabled: { claude: false, codex: false },
+    codexDir: () => assert.fail("disabled Codex"), claudeDir: () => assert.fail("disabled Claude") });
+  assert.equal(skipped.summary.total, 0);
+});
+
+test("filtered session JSON totals and pricing match just the selected model", () => {
+  const a = { id: "a", total: 10, cost: 0.15, priced: true, unpriced: 0 };
+  const b = { id: "b", total: 50, cost: 0, priced: false, unpriced: 50 };
+  const source = { by_model: [a, b], pricing: { unpriced_tokens: 50 }, by_session: [
+    { id: "s", total: 60, cost: 0.15, priced: false, models: [a, b] },
+  ] };
+  const report = JSON.parse(modelExport(source, "models-json", "a"));
+  assert.equal(report.by_session[0].total, 10);
+  assert.equal(report.by_session[0].priced, true);
+  assert.equal(report.pricing.priced_pct, 100);
+  assert.equal(JSON.parse(modelExport(source, "models-json", "b")).by_session[0].cost, 0);
+  assert.equal(JSON.parse(modelExport(source, "models-json")).by_session[0].total, 60);
+});
+
 test("a 7-day period is seven full local days with empty days filled in", async (t) => {
   const f = fixture(t), now = new Date(2026, 9, 21, 12).getTime();
   const at = (d, h) => new Date(2026, 9, d, h).getTime();
@@ -260,6 +290,27 @@ test("token cache bounds retained rows without limiting report contents", () => 
   api.cacheFile("oversized", value(api.MAX_CACHED_ROWS + 1));
   assert.equal(api.fileCache.has("oversized"), false);
   assert.equal(api.rowCount(), 3);
+});
+
+test("batched transcript reads keep newest duplicate, totals and prices after a file changes", async (t) => {
+  const f = fixture(t), now = Date.now();
+  const dir = path.join(f.claudeDir, "projects");
+  const file = (i) => path.join(dir, i + ".jsonl");
+  const row = (id, output) => JSON.stringify({ timestamp: new Date(now - 1000).toISOString(),
+    message: { model: "claude-sonnet-4-5", id, usage: { input_tokens: 5, output_tokens: output } } });
+  for (let i = 0; i < 38; i++) {
+    fs.writeFileSync(file(i), row(i === 37 ? "m0" : "m" + i, i === 37 ? 10 : 1));
+    fs.utimesSync(file(i), new Date(now), new Date(now - 60000 + 1000 * i));
+  }
+  const report = await scanTokens({ ...f, now });
+  assert.equal(report.summary.turns, 37);
+  assert.equal(report.summary.total, 36 * 6 + 15);
+  assert.ok(report.summary.cost > 0);
+  assert.deepEqual(await scanTokens({ ...f, now }), report);
+  fs.appendFileSync(file(1), "\n" + row("new", 15));
+  const updated = await scanTokens({ ...f, now });
+  assert.equal(updated.summary.total, report.summary.total + 20);
+  assert.ok(updated.summary.cost > report.summary.cost);
 });
 
 test("streamed transcripts preserve unicode, CRLF, final lines and oversize coverage", async (t) => {

@@ -234,6 +234,7 @@ async function main() {
     return image.isEmpty() ? null : image.toDataURL();
   });
 
+  const system = { cpu: 24, mem: 52, gpuPresent: true, gpu: 12, disk: 8, space: 68 };
   for (const regime of ["legacy", "combined"]) {
     const demo = { ...snapshot, subscription_regime: regime, providers: require("../src/subscription").consolidate(snapshot.providers, regime) };
     for (const page of ["flyout", "chips"]) {
@@ -242,7 +243,10 @@ async function main() {
           w.webContents.send("usage://snapshot", demo); w.webContents.send("usage://net", netSummary);
           w.webContents.send("usage://update", updateState);
           w.webContents.send("usage://sessions", sessionsView);
-          if (page === "chips") w.webContents.send("usage://chips-fill", 44);
+          if (page === "chips") {
+            w.webContents.send("usage://chips-fill", 44);
+            w.webContents.send("usage://system", system);
+          }
         } });
       fs.writeFileSync(path.join(OUT, `${page}-${regime}.png`), shot.toPNG());
     }
@@ -273,7 +277,7 @@ async function main() {
       setup: async (w) => {
         w.webContents.send("usage://chips-docked", true);
         w.webContents.send("usage://chips-fill", 44);
-        w.webContents.send("usage://system", { cpu: 24, mem: 52, gpuPresent: true, gpu: 12, disk: 8, space: 68 });
+        w.webContents.send("usage://system", system);
         w.webContents.send("usage://snapshot", snapshot);
         w.webContents.send("usage://net", netSummary);
         w.webContents.send("usage://sessions", sessionsView);

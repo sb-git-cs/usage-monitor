@@ -76,11 +76,12 @@ function lookup(id) {
 
 // One scan per period at a time; callers that arrive meanwhile share it.
 function scan(days) {
-  if (!scans.has(days)) {
-    const run = Promise.resolve().then(() => ctx.scanner.scan({ days })).finally(() => scans.delete(days));
-    scans.set(days, run);
+  const key = JSON.stringify([days, ctx.prefs?.().providers_enabled]);
+  if (!scans.has(key)) {
+    const run = Promise.resolve().then(() => ctx.scanner.scan({ days })).finally(() => scans.delete(key));
+    scans.set(key, run);
   }
-  return scans.get(days);
+  return scans.get(key);
 }
 
 async function view(days) {
@@ -207,4 +208,11 @@ function open(key) {
   });
 }
 
-module.exports = { init, open, canOpen, relDir, fileId, buildView };
+function providersChanged() {
+  index.clear();
+  previous.clear();
+  lastSessions.clear();
+  if (win && !win.isDestroyed()) win.webContents.send("files:providers");
+}
+
+module.exports = { init, open, providersChanged, canOpen, relDir, fileId, buildView };

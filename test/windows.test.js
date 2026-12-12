@@ -253,6 +253,33 @@ test("a taskbar read starts the helper's watch once, and reads use the layouts i
 });
 
 
+test("chip clicks focus the requested card after first load and in an open docked panel", () => {
+  const { api, ipc } = mainHarness();
+  const sent = [];
+  let loaded, loading = true;
+  const cfg = { chips_hidden: true, flyout_docked: true };
+  const chips = { webContents: {}, isDestroyed: () => false, getBounds: () => ({ x: 0, y: 1032, width: 420, height: 46 }) };
+  const win = {
+    isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+    getBounds: () => ({ x: 1300, y: 0, width: 620, height: 1032 }), setBounds() {}, show() {}, focus() {},
+    webContents: {
+      isLoading: () => loading, once: (name, cb) => { assert.equal(name, "did-finish-load"); loaded = cb; },
+      send: (...args) => sent.push(args),
+    },
+  };
+  api.setState({ cfg, chips, flyout: null });
+  api.stubWindows(() => api.setState({ cfg, chips, flyout: win }), () => {});
+  const toggle = ipc["usage://flyout-toggle"];
+  toggle({ sender: chips.webContents }, "codex");
+  assert.equal(sent.length, 0);
+  loading = false;
+  loaded();
+  toggle({ sender: chips.webContents }, "sessions");
+  toggle({ sender: {} }, "claude");
+  toggle({ sender: chips.webContents }, "bad target");
+  assert.deepEqual(sent, [["usage://focus-card", "codex"], ["usage://focus-card", "sessions"]]);
+});
+
 test("panel is lazy, hidden panels are released, and reopening cancels release", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { api, ipc } = mainHarness();

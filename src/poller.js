@@ -139,7 +139,7 @@ async function collect(cfg) {
     }),
   };
   const { snapshot: next } = applyLocalResets(snapshot);
-  try { cache.saveSnapshot(next); } catch (err) { console.error("cache write failed", err.message); }
+  try { cache.saveSnapshot(next, previous); } catch (err) { console.error("cache write failed", err.message); }
   return next;
 }
 

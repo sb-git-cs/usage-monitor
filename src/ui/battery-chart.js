@@ -29,7 +29,7 @@ window.drawBatteryChart = function (root, points, detail, compact = false, { hei
   function flush() {
     if (!group.length) return;
     if (group[0].state === "charging") svg.append(make("rect", { x: x(group[0]), y: bottom - height, width: Math.max(2, x(group.at(-1)) - x(group[0])), height, fill: "#10b981", opacity: ".14" }));
-    svg.append(make("polyline", { points: group.map((p) => `${x(p)},${y(p)}`).join(" "), fill: "none", stroke: "currentColor", "stroke-width": 2 }));
+    svg.append(make("polyline", { points: ChartPoints.forPlot(group, x, "percent", 745).map((p) => `${x(p)},${y(p)}`).join(" "), fill: "none", stroke: "currentColor", "stroke-width": 2 }));
     if (group.length === 1) svg.append(make("circle", { cx: x(group[0]), cy: y(group[0]), r: 3, fill: "currentColor" }));
     group = [];
   }
@@ -45,7 +45,7 @@ window.drawBatteryChart = function (root, points, detail, compact = false, { hei
     make("text", { x: 785, y: bottom + 29, fill: "currentColor", opacity: compact ? ".7" : "1", "font-size": font, "text-anchor": "end" }, stamp(points.at(-1).t)));
   const dot = make("circle", { r: 4, fill: "currentColor" });
   svg.append(dot);
-  const at = Number.isFinite(kept) ? points.findIndex((p) => p.t >= kept) : -1;
+  const at = Number.isFinite(kept) ? ChartPoints.nearest(points, kept) : -1;
   let selected = at >= 0 ? at : points.length - 1;
   const inspect = () => {
     const p = points[selected]; dot.setAttribute("cx", x(p)); dot.setAttribute("cy", y(p));
@@ -56,8 +56,12 @@ window.drawBatteryChart = function (root, points, detail, compact = false, { hei
   };
   svg.addEventListener("pointermove", (e) => {
     const rect = svg.getBoundingClientRect();
-    const time = first + ((e.clientX - rect.left) / rect.width * 800 - 40) / 745 * span;
-    selected = points.reduce((best, p, i) => Math.abs(p.t - time) < Math.abs(points[best].t - time) ? i : best, 0);
+    const scale = Math.min(rect.width / 800, rect.height / viewHeight);
+    if (!scale) return;
+    const mouseX = (e.clientX - rect.left - (rect.width - 800 * scale) / 2) / scale;
+    const next = ChartPoints.nearest(points, first + (mouseX - 40) / 745 * span);
+    if (next === selected) return;
+    selected = next;
     inspect();
   });
   svg.addEventListener("keydown", (e) => {

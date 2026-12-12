@@ -62,6 +62,28 @@ test("byte counters alone rewrite the file at most every 15 minutes; new reading
   assert.equal(new Insights({ file: f.file, now: f.now }).report()[0].points.length, 2, "a new reading is saved after a minute");
 });
 
+test("a bounded history keeps the same current pace and health as a full report", (t) => {
+  const { analyzeBurn, computeHealth } = require("../src/burn");
+  const f = fixture(t);
+  f.i.save = () => {};
+  const reset = new Date(f.now() + 48 * 3600000).toISOString();
+  let snapshot;
+  for (let n = 0; n < 300; n++) {
+    snapshot = reading("plan", n / 4, reset);
+    snapshot.providers[0].windows[0].kind = "weekly";
+    f.i.record(snapshot);
+    f.advance(300000);
+  }
+  const subset = f.i.report(7, undefined, snapshot, 75);
+  assert.equal(subset[0].points.length, 76, "75 saved readings plus the current one");
+  const fast = analyzeBurn(subset, f.now, { paceOnly: true });
+  const full = analyzeBurn(f.i.report(7, undefined, snapshot), f.now);
+  const { delta_24h, peak_rate, ...pace } = full[0];
+  assert.ok(delta_24h > 60 && peak_rate > 0);
+  assert.deepEqual(fast, [pace]);
+  assert.deepEqual(computeHealth(fast), computeHealth(full));
+});
+
 test("billing cycles clamp day 31 to month end and cross years correctly", () => {
   const before = cycleAt(new Date(2026, 1, 15, 12).getTime(), 31);
   assert.equal(new Date(before.start).getDate(), 31); assert.equal(new Date(before.end).getDate(), 28);
@@ -85,6 +107,66 @@ test("the 14-day period reports 14 days, not the 7-day fallback", (t) => {
   f.i.record(reading("a@example.com", 20, new Date(f.now() + 3600000).toISOString()));
   assert.equal(f.i.report(7)[0].points.length, 1);
   assert.equal(f.i.report(14)[0].points.length, 2);
+});
+
+test("current quota follows the live account, while history keeps its sampling interval", (t) => {
+  const f = fixture(t);
+  const reset = new Date(f.now() + 3600000).toISOString();
+  f.i.record(reading("a", 76, reset));
+  f.advance(10000);
+  const live = reading("a", 100, reset);
+  f.i.record(live);
+  const [row] = f.i.report(7, undefined, live);
+  assert.equal(row.points.at(-1).used, 100);
+  assert.equal(row.current, true);
+  assert.deepEqual(f.i.report()[0].points.map((p) => p.used), [76]);
+  assert.equal(f.i.report(7, undefined, reading("b", 20, reset))[0].current, false);
+  assert.equal(f.i.report(7, undefined, reading("a", 76, reset, "stale"))[0].current, false);
+  assert.deepEqual(f.i.report(7, () => false, live), []);
+  assert.doesNotMatch(f.i.export(7, "csv", () => false), /codex/);
+  assert.deepEqual(JSON.parse(f.i.export(7, "json", () => false)).series, []);
+  assert.equal(f.i.report().length, 1, "turning it off preserves the saved history");
+});
+
+test("budget projection counts quiet capture time, skips gaps, and survives a restart", (t) => {
+  const f = fixture(t);
+  f.advance(2 * 86400000);
+  assert.equal(f.i.budgetView().projected, null);
+  f.i.traffic({ apps: [{ rx: 100 }] });
+  f.advance(1000);
+  f.i.traffic({ apps: [] });
+  f.advance(60000);
+  f.i.traffic({ apps: [{ rx: 20 }] });
+  assert.equal(f.i.budgetView().capturedMs, 1000);
+  f.i.save(true);
+  const restored = new Insights({ file: f.file, now: f.now });
+  restored.traffic({ apps: [] });
+  for (let n = 0; n < 17280; n++) {
+    f.advance(5000);
+    restored.traffic({ apps: [{ rx: 5 }] });
+  }
+  const b = restored.budgetView();
+  assert.equal(b.capturedMs, 86401000);
+  assert.equal(b.used, 86520);
+  assert.ok(b.projected > b.used);
+  f.advance(86400000);
+  restored.traffic({ apps: [] });
+  assert.equal(restored.budgetView().capturedMs, b.capturedMs);
+});
+
+test("cached banked resets retain valid expiry dates and discard expired or invalid entries", () => {
+  const { load } = require("./helpers");
+  const scope = "a".repeat(32);
+  const expires_at = new Date(Date.now() + 3600000).toISOString();
+  const banked = [{ title: "Usable", expires_at, extra: "drop" }, { expires_at: "invalid" }, { expires_at: new Date(0).toISOString() }];
+  const p = { id: "codex", cache_scope: scope, fetched_at: new Date().toISOString(), status: { state: "ok" },
+    windows: [{ kind: "credits", label: "Banked resets", banked }] };
+  const mock = { providers: [p], cached_readings: { codex: p } };
+  const cache = load("src/cache.js", { "./paths": { snapshotCachePath: () => "mock" }, fs: { readFileSync: () => JSON.stringify(mock) } });
+  const expected = [{ title: "Usable", expires_at, granted_at: null }];
+  assert.deepEqual(cache.loadSnapshot().providers[0].windows[0].banked, expected);
+  mock.providers = [];
+  assert.deepEqual(cache.loadSnapshot().cached_readings["codex|" + scope].windows[0].banked, expected);
 });
 
 test("display preferences validate theme, scale, visibility and provider order", () => {

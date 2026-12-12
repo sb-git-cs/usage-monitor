@@ -171,6 +171,11 @@ h4 { font-size: 13px; font-weight: 600; margin: 0; }
   display: inline-block;
 }
 
+.status-dot.unknown { background: var(--muted); box-shadow: none; }
+body.refreshing-providers #globalHealthBadge { visibility: hidden; }
+.tab-panel[aria-busy="true"] > * { display: none; }
+.tab-panel[aria-busy="true"]::before { content: "Loading…"; color: var(--muted); }
+
 .status-dot.warning {
   background: var(--amber);
   box-shadow: 0 0 8px var(--amber);
@@ -607,20 +612,39 @@ select:focus, input:focus {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   overflow: hidden;
-  padding: 8px 10px 4px;
+}
+
+#chartCursor {
+  position: absolute;
+  left: 0;
+  border-left: 1px dashed var(--muted);
+  pointer-events: none;
+}
+#chartCursor::after {
+  content: "";
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background: var(--surface);
+  top: var(--point-y);
+  left: -1px;
+  transform: translate(-50%, -50%);
 }
 
 canvas#trend {
   display: block;
   width: 100%;
-  height: 160px;
+  height: 200px;
 }
+canvas#trend:focus-visible { outline-offset: -3px; }
 
 .chart-tooltip {
   position: absolute;
   top: 10px;
-  right: 12px;
-  background: rgba(19, 29, 49, 0.92);
+  width: 144px;
+  background: var(--surface);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   border: 1px solid var(--border-light);
@@ -1178,7 +1202,57 @@ body.light .heat.hot { background: #fee2e2; color: #7f1d1d; }
 .battery-session { padding: 12px 0; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
-.model-report-controls { margin: 14px 0; flex-wrap: wrap; }
+.model-report-controls, .session-controls, .session-pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.model-report-controls, .session-controls { margin: 14px 0; }
+.model-report-controls label { max-width: 100%; }
+.session-controls input { flex: 1 1 230px; min-width: 0; }
+.session-pager { margin-left: auto; }
+.session-pager .btn:disabled { cursor: default; opacity: .5; }
+#sessionRange { font-variant-numeric: tabular-nums; }
+.model-table { max-height: 350px; }
+.session-table { max-height: min(65vh, 660px); }
+.model-table th, .session-table th { position: sticky; top: 0; z-index: 1; }
+.model-table :is(td, th) { padding: 9px 7px; }
+.model-table th { white-space: normal; letter-spacing: .02em; }
+.model-table :is(td, th):first-child:not(.empty-cell) {
+  position: sticky;
+  left: 0;
+  min-width: 150px;
+  max-width: 260px;
+  background: var(--surface);
+  box-shadow: 1px 0 var(--border);
+}
+.model-table th:first-child { z-index: 2; }
+.model-table th:not(:first-child) { text-align: right; }
+.model-table td:not(:first-child), .session-table :is(td, th):nth-last-child(-n+2):not(.empty-cell) {
+  text-align: right;
+  white-space: nowrap;
+}
+.model-table td:nth-child(3), .session-table td:nth-child(4) { color: var(--accent); font-weight: 650; }
+.session-table td:first-child { min-width: 140px; }
+.session-table td:nth-child(2) { min-width: 130px; }
+.session-table td:nth-child(3) { min-width: 125px; }
+.model-bar-head, .comp-row { display: flex; align-items: center; gap: 7px; }
+.model-bar-head strong { overflow-wrap: anywhere; }
+.model-bar-head span, .comp-row strong { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.comp-row { font-size: 12px; padding: 4px 0; }
+.comp-dot { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.model-bar-row, .panel-box { min-width: 0; }
+.daily-col:is(:hover, :focus) .daily-bar { background: var(--accent); }
+.daily-col:focus-visible { outline-offset: -1px; }
+#tokenKpiGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#tokenKpiGrid .token-kpi-card { padding: 10px 12px; }
+#tokenKpiGrid .kpi-hint { margin: 0; }
+#tokenKpiGrid .kpi-val { font-size: clamp(17px, 2vw, 22px); overflow-wrap: anywhere; }
+@media (max-width: 880px) {
+  #tokenKpiGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .session-pager { margin-left: 0; }
+}
 .model-report-controls select { max-width: min(100%, 360px); }
 #modelUsageRows td:first-child, #sessionUsageRows td { white-space: normal; overflow-wrap: anywhere; }
 #recentSessionRows td { white-space: normal; overflow-wrap: anywhere; }

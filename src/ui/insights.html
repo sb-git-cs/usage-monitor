@@ -7,6 +7,7 @@
   <title>Insights - Usage Monitor</title>
   <link rel="stylesheet" href="insights.css">
   <script src="../battery-model.js"></script>
+  <script src="chart-points.js"></script>
   <script src="battery-chart.js"></script>
 </head>
 <body>
@@ -61,13 +62,13 @@
         <div class="hero-card health-hero">
           <div class="hero-head">
             <span class="card-tag">QUOTA HEALTH</span>
-            <span id="heroHealthGrade" class="grade-badge">Grade A</span>
+            <span id="heroHealthGrade" class="grade-badge">Waiting</span>
           </div>
           <div class="hero-metric">
-            <strong id="heroHealthScore">100</strong>
+            <strong id="heroHealthScore">—</strong>
             <span class="unit">/ 100</span>
           </div>
-          <p id="heroHealthDesc" class="hero-desc">All monitored quota windows are operating within sustainable pace.</p>
+          <p id="heroHealthDesc" class="hero-desc">Waiting for a current plan reading.</p>
         </div>
         <div class="hero-card recs-hero">
           <div class="hero-head">
@@ -136,8 +137,10 @@
             <p id="trendMeta" class="meta"></p>
           </div>
           <div class="canvas-wrapper">
-            <canvas id="trend" role="img" aria-label="Usage trend chart"></canvas>
-            <div id="chartTooltip" class="chart-tooltip" hidden></div>
+            <canvas id="trend" role="img" tabindex="0" aria-label="Usage trend chart" aria-describedby="chartHelp chartTooltip"></canvas>
+            <span id="chartHelp" class="sr-only">Use Left and Right to inspect readings, Home and End to jump, or Escape to close the tooltip.</span>
+            <div id="chartCursor" hidden aria-hidden="true"></div>
+            <div id="chartTooltip" class="chart-tooltip" role="tooltip" hidden></div>
           </div>
         </article>
 
@@ -201,20 +204,19 @@
         <div class="section-head">
           <div>
             <h2>Model usage</h2>
-            <p class="fine">Tokens per model from local transcripts: input, cache, output and reasoning.</p>
+            <p id="modelCoverage" class="fine"></p>
           </div>
         </div>
 
-        <p id="modelCoverage" class="fine"></p>
         <div class="actions model-report-controls">
           <label>Model <select id="tokenModel"><option value="all">All models</option></select></label>
           <button class="btn btn-secondary" id="modelsCsv">Model CSV</button><button class="btn btn-secondary" id="modelsDailyCsv">Daily CSV</button>
           <button class="btn btn-secondary" id="sessionsCsv">Session CSV</button>
           <button class="btn btn-ghost" id="modelsJson">Model JSON</button>
         </div>
-        <div class="table-container mt-md"><table class="data-table"><thead><tr><th>Provider / Model</th><th>Sessions</th><th>Total</th><th>Input (uncached)</th><th>Cache read</th><th>Cache write</th><th>Output</th><th>Reasoning*</th><th>Observations</th><th>API cost†</th></tr></thead><tbody id="modelUsageRows"></tbody></table></div>
-        <p class="fine">*Reasoning is part of output and is counted once. †What these tokens would cost at the providers' pay-as-you-go API list prices, including cache reads and writes; subscription plans are not billed per token. A model without a published price shows —.</p>
         <div id="tokenKpiGrid" class="token-kpis"></div>
+        <div class="table-container model-table mt-md" tabindex="0" role="region" aria-label="Usage by model"><table class="data-table"><thead><tr><th>Provider / Model</th><th>Sessions</th><th>Total</th><th title="Uncached input tokens">Input</th><th>Cache read</th><th>Cache write</th><th>Output</th><th>Reasoning*</th><th>Responses</th><th>API cost†</th></tr></thead><tbody id="modelUsageRows"></tbody></table></div>
+        <p class="fine">Input excludes cache reads and writes. *Reasoning is included in output. †Estimates use API list prices. A dash means no price is available.</p>
 
         <div class="two-col-grid mt-lg">
           <div class="panel-box">
@@ -231,7 +233,7 @@
 
         <div class="sub-head mt-lg">
           <h3>Tokens per day</h3>
-          <p class="fine">Local calendar days in this period.</p>
+          <p class="fine" id="dailyDetail">Local calendar days in this period.</p>
         </div>
         <div id="dailyTokenBars" class="daily-token-bars"></div>
       </section>
@@ -242,9 +244,24 @@
       <section class="section-card"><h2>Recent sessions</h2><p class="fine">Closed sessions you can reopen in a terminal in their folder.</p>
         <div class="table-container"><table class="data-table"><thead><tr><th>Tool</th><th>Session</th><th>Folder</th><th>Last activity</th><th>Closed</th><th><span class="sr-only">Action</span></th></tr></thead><tbody id="recentSessionRows"></tbody></table></div>
       </section>
-      <section class="section-card"><h2>Tokens and cost by session</h2><p class="fine">Each Claude Code and Codex session of this period by its folder and title, with what each model used in it. Cost is at API list prices; subscription plans are not billed per token. Session CSV on the Models tab exports this table.</p>
+      <section class="section-card">
+        <h2>Tokens and cost by session</h2>
         <p id="sessionUsageSummary" class="fine"></p>
-        <div class="table-container"><table class="data-table"><thead><tr><th>Session</th><th>Model · tokens · cost</th><th>Active</th><th>Tokens</th><th>API cost</th></tr></thead><tbody id="sessionUsageRows"></tbody></table></div>
+        <div class="session-controls">
+          <input id="sessionSearch" type="search" placeholder="Search title, folder, tool or model" aria-label="Search sessions" autocomplete="off">
+          <select id="sessionOrder" aria-label="Sort sessions">
+            <option value="last">Most recent</option>
+            <option value="total">Most tokens</option>
+            <option value="cost">Highest API cost</option>
+          </select>
+          <div class="session-pager">
+            <span id="sessionRange" role="status" class="fine"></span>
+            <button class="btn btn-secondary" id="sessionPrev" aria-label="Previous page">Previous</button>
+            <button class="btn btn-secondary" id="sessionNext" aria-label="Next page">Next</button>
+          </div>
+        </div>
+        <div class="table-container session-table"><table class="data-table"><thead><tr><th>Session</th><th>Model · tokens · cost</th><th>Active</th><th>Tokens</th><th>API cost</th></tr></thead><tbody id="sessionUsageRows"></tbody></table></div>
+        <p class="fine mt-md">Costs use API list prices. The Session CSV on the Models tab includes all pages for the selected model, regardless of this search.</p>
       </section>
     </div>
     <!-- NETWORK BUDGET -->

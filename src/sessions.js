@@ -703,9 +703,9 @@ function createWatcher({
   }
 
   async function collect() {
-    const records = claudeRecords();
+    const records = toolOn("claude") ? claudeRecords() : [];
     let procs = [];
-    if (platform === "win32") {
+    if (platform === "win32" && (records.length || toolOn("codex") || OTHER_CLIS.some((cli) => toolOn(cli.tool)))) {
       const reply = await request({ op: "scan", pids: records.map((r) => r.pid), names: ["codex", ...OTHER_NAMES], only: NODE_ONLY });
       // A helper that answered with an error saw no processes; that is not a scan.
       if (!reply || !Array.isArray(reply.procs)) throw new Error(reply && reply.error ? `helper: ${reply.error}` : "helper gave no process list");
@@ -714,6 +714,7 @@ function createWatcher({
     const byPid = new Map(procs.map((p) => [p.pid, p]));
     const sessions = [];
     for (const r of records) {
+      if (!toolOn("claude")) break;
       // A record left behind by a crash, or a process id reused by another program, is not a session.
       const proc = byPid.get(r.pid);
       if (platform === "win32" ? !proc || (r.procStart && proc.start !== String(r.procStart)) : !processAlive(r.pid)) continue;
@@ -729,7 +730,7 @@ function createWatcher({
         ...launchInfo("claude", r.sessionId, proc ? proc.cmd : "", r.nameSource === "derived" ? null : r.name),
       });
     }
-    const codexProcs = procs.filter((p) => /^codex$/i.test(p.name || "") && isCodexTui(p))
+    const codexProcs = procs.filter((p) => toolOn("codex") && /^codex$/i.test(p.name || "") && isCodexTui(p))
       .map((p) => ({ ...p, started: filetimeMs(p.start) })).filter((p) => Number.isFinite(p.started));
     if (codexProcs.length) {
       const ids = codexProcs.map((p) => /\bresume\s+([0-9a-f-]{36})\b/i.exec(p.cmd || "")?.[1]).filter(Boolean);
@@ -775,7 +776,7 @@ function createWatcher({
     }
     if (platform === "win32") {
       sessions.push(...await collectOthers(procs));
-    } else {
+    } else if (toolOn("grok")) {
       // Without the Windows helper, Grok's own records still list its sessions; nothing is typed.
       for (const r of grokRecords()) {
         if (!processAlive(r.pid)) continue;
@@ -794,7 +795,7 @@ function createWatcher({
     const found = [];
     for (const p of procs) {
       const hit = otherCli(p);
-      if (hit && isOtherTui(hit.args)) found.push({ ...p, cli: hit.cli });
+      if (hit && toolOn(hit.cli.tool) && isOtherTui(hit.args)) found.push({ ...p, cli: hit.cli });
     }
     // A worker a CLI starts for itself is part of that session, not another one.
     const pids = new Set(found.map((p) => p.pid));
@@ -804,7 +805,7 @@ function createWatcher({
     const chats = found.some((p) => p.cli.tool === "cursor") ? cursorChats() : [];
     const cursors = found.filter((p) => p.cli.tool === "cursor" && !pids.has(p.ppid));
     for (const p of found) {
-      if (pids.has(p.ppid)) continue;
+      if (!toolOn(p.cli.tool) || pids.has(p.ppid)) continue;
       let screen = null;
       try {
         screen = (await request({ op: "screen", pid: p.pid, start: p.start, lines: OTHER_LINES }))?.text ?? null;
@@ -885,7 +886,7 @@ function createWatcher({
       seededAt = now();
       installed.clear();
       try {
-        sessionLog.seed(reader.read());
+        sessionLog.seed(reader.read(toolOn).filter((row) => toolOn(row.tool)));
       } catch (err) {
         console.error("recent sessions read failed", err.message);
       }
@@ -973,12 +974,11 @@ function createWatcher({
         else if (models.has(s.key)) s.model = models.get(s.key);
       }
       for (const key of models.keys()) if (!sessions.some((s) => s.key === key)) models.delete(key);
-      if (sessionLog) logSessions(sessions);
-      // A tool that is switched off is not shown; the log above keeps recording it.
       sessions = sessions.filter((s) => toolOn(s.tool));
+      if (sessionLog) logSessions(sessions);
       const live = new Set();
       for (const s of sessions) {
-        if (s.state !== "limited") continue;
+        if (!toolOn(s.tool) || s.state !== "limited") continue;
         const id = `${s.key}@${s.resets_at}`;
         live.add(id);
         const ctx = { enabled: cfg.auto_resume === true, platform, now: now(), snapshot: snapshot() };

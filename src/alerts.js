@@ -88,6 +88,7 @@ function evaluate(snapshot, { onClick, onEvent, notifyOnLimit, threshold = ALERT
       const prev = found.prev || { crossed80: false, crossed100: false };
       if (win.used_pct >= warnAt && !prev.crossed80 && !(notifyOnLimit && win.used_pct >= 100)) {
         toasts.push({
+          provider: provider.id,
           title: `Usage Monitor — ${provider.display_name}`,
           body: `${win.label} window: ${shownPct(win.used_pct)}% used`,
         });
@@ -96,6 +97,7 @@ function evaluate(snapshot, { onClick, onEvent, notifyOnLimit, threshold = ALERT
       }
       if (notifyOnLimit && win.used_pct >= 100 && !prev.crossed100) {
         toasts.push({
+          provider: provider.id,
           title: `Usage Monitor — ${provider.display_name}`,
           body: `${win.label} limit reached`,
         });
@@ -105,6 +107,7 @@ function evaluate(snapshot, { onClick, onEvent, notifyOnLimit, threshold = ALERT
       }
       if (forecastAlerts && Date.parse(win.forecast_at) > Date.now() && Date.parse(win.forecast_at) < Date.parse(win.resets_at) && win.used_pct >= FORECAST_MIN_USED && win.used_pct < 100 && !prev.forecast) {
         toasts.push({
+          provider: provider.id,
           title: `Usage Monitor — ${provider.display_name}`,
           body: `${win.label} is ${shownPct(win.used_pct)}% used. At this pace it reaches 100% around ${clock(win.forecast_at)}, before it resets at ${clock(win.resets_at)}.`,
         });
@@ -122,9 +125,9 @@ function evaluate(snapshot, { onClick, onEvent, notifyOnLimit, threshold = ALERT
 
   try { cache.saveAlertState(state); } catch (err) { console.error("alert cache write failed", err.message); }
   for (const t of toasts) {
-    if (quiet) { if (onEvent) onEvent(t.title, t.body, "suppressed"); continue; }
+    if (quiet) { if (onEvent) onEvent(t.title, t.body, "suppressed", t.provider); continue; }
     const n = notify(t.title, t.body);
-    if (onEvent) onEvent(t.title, t.body, n ? "requested" : "unsupported");
+    if (onEvent) onEvent(t.title, t.body, n ? "requested" : "unsupported", t.provider);
     if (n && onClick) n.on("click", onClick);
   }
 }
