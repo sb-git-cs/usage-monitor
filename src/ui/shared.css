@@ -150,8 +150,9 @@ button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 
 .net-arrow.tx { color: var(--net-tx); }
 .net-val { width: 8.6ch; min-width: 8.6ch; text-align: right; }
 .chips .battery-chip {
-  width: 52px; flex: none; display: grid; grid-template-rows: repeat(2, minmax(0, 1fr));
-  align-items: center; justify-items: center; padding: 0 3px; border-left: 1px solid var(--divider);
+  /* Leave room for the gauge and 100% in wider system fonts. */
+  width: 56px; flex: none; display: grid; grid-template-rows: repeat(2, minmax(0, 1fr));
+  align-items: center; justify-items: center; padding: 0 1px; border-left: 1px solid var(--divider);
 }
 .battery-chip span { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .battery-chip span:last-child { color: var(--muted); font-size: 9.5px; }
