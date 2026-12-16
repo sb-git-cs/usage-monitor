@@ -5,6 +5,75 @@ const os = require("node:os");
 const path = require("node:path");
 const { scanTokens, modelExport } = require("../src/tokens");
 
+test("a large session keeps usage on both sides of huge tool results including a split field", async (t) => {
+  const f = fixture(t), now = Date.now(), file = path.join(f.claudeDir, "projects", "big.jsonl");
+  const row = (id) => JSON.stringify({ type: "assistant", timestamp: new Date(now - 500).toISOString(),
+    message: { id, model: "claude-opus-5-5", usage: { input_tokens: 100, output_tokens: 30 } } });
+  const first = row("a");
+  fs.writeFileSync(file, " ".repeat(512 * 1024 - first.indexOf('"usage"') - 3) + first + "\n");
+  const tool = JSON.stringify({ type: "user", content: "x".repeat(9 * 1024 * 1024) }) + "\n";
+  for (let i = 0; i < 4; i++) fs.appendFileSync(file, tool);
+  fs.appendFileSync(file, row("b"));
+  const r = await scanTokens({ ...f, now });
+  assert.equal(r.summary.total, 260);
+  assert.equal(r.coverage.skipped_files, 0);
+  assert.equal(r.coverage.truncated, false);
+  assert.equal(r.by_company[0].company, "Anthropic");
+  assert.equal(r.by_company[0].cost, 0.002);
+});
+
+test("costs reconcile across companies, tools, snapshots, archived sessions, model filters and exports", async (t) => {
+  const f = fixture(t), now = Date.now(), timestamp = new Date(now - 1000).toISOString();
+  fs.writeFileSync(path.join(f.claudeDir, "projects", "a.jsonl"), JSON.stringify({
+    type: "assistant", timestamp, message: { id: "c1", model: "claude-opus-5-5-20260930", usage: { input_tokens: 1000, output_tokens: 100 } },
+  }));
+  fs.mkdirSync(path.join(f.codexDir, "archived_sessions"));
+  const row = (model, input) => JSON.stringify({ timestamp, payload: { type: "token_count",
+    info: { model, total_token_usage: { input_tokens: input } } } });
+  const metadata = JSON.stringify({ type: "session_meta", payload: { id: "same-rollout" } });
+  fs.writeFileSync(path.join(f.codexDir, "archived_sessions", "b.jsonl"), [metadata,
+    row("anthropic/claude-opus-5.5", 1000), row("gpt-6.3-astra", 3000), row("gpt-unlisted", 3400)
+  ].join("\n"));
+  fs.writeFileSync(path.join(f.codexDir, "sessions", "b.jsonl"), [metadata, row("anthropic/claude-opus-5.5", 1000)].join("\n"));
+  const r = await scanTokens({ ...f, now });
+  const [openai, anthropic] = r.by_company;
+  assert.equal(anthropic.models.length, 1);
+  assert.equal(anthropic.company, "Anthropic");
+  assert.equal(anthropic.cost, 0.01);
+  assert.equal(anthropic.models[0].model, "claude-opus-5-5");
+  assert.deepEqual(anthropic.models[0].sources, ["claude", "codex"]);
+  assert.equal(openai.company, "OpenAI");
+  assert.equal(openai.unpriced, 400);
+  assert.equal(openai.priced, false);
+  assert.equal(openai.cost, 0.016);
+  assert.equal(r.summary.cost, 0.026);
+  assert.equal(r.summary.sessions, 2);
+  assert.equal(r.summary.total, 4500);
+  const filtered = JSON.parse(modelExport(r, "models-json", r.by_model.find((m) => m.model === "gpt-6.3-astra").id));
+  assert.equal(filtered.by_company.length, 1);
+  assert.equal(filtered.by_company[0].priced, true);
+  assert.equal(filtered.by_company[0].cost, 0.016);
+  const csv = modelExport(r, "costs-csv");
+  assert.match(csv, /"Anthropic","claude-opus-5-5","claude \+ codex","2100","0","0.010000000"/);
+  assert.match(csv, /"OpenAI","gpt-unlisted","codex","400","400",""/);
+});
+
+test("Gemini reads enabled chats only, deduplicates migrated messages and includes thinking and tools once", async (t) => {
+  const f = fixture(t), now = Date.now(), dir = path.join(f.dir, "google");
+  const root = path.join(dir, "tmp", "project", "chats");
+  fs.mkdirSync(root, { recursive: true });
+  const msg = { id: "message", type: "gemini", model: "gemini-3.1-pro-preview", timestamp: new Date(now - 800).toISOString(),
+    content: "PRIVATE", tokens: { input: 5000, cached: 2000, output: 500, thoughts: 100, tool: 1000 } };
+  fs.writeFileSync(path.join(root, "session-x.json"), JSON.stringify({ messages: [msg] }, null, 2));
+  fs.writeFileSync(path.join(root, "session-x.jsonl"), [msg, msg].map(JSON.stringify).join("\n"));
+  const r = await scanTokens({ ...f, now, enabled: { gemini: true }, geminiDir: dir });
+  assert.deepEqual([r.summary.input, r.summary.cache_read, r.summary.output, r.summary.reasoning, r.summary.total], [4000, 2000, 600, 100, 6600]);
+  assert.equal(r.by_company[0].company, "Google");
+  assert.equal(r.summary.cost, 0.0156);
+  assert.doesNotMatch(JSON.stringify(r), /PRIVATE/);
+  assert.equal((await scanTokens({ ...f, now, enabled: { gemini: false }, geminiDir: () => assert.fail("disabled") })).summary.total, 0);
+});
+
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "um-tokens-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

@@ -908,6 +908,8 @@ async function checkInsights() {
   const model = { ...tokenCounts, id: "0123456789abcdef", provider: "codex", model: hostile, pct: 100, avg_session_tokens: 150, avg_session_cost: 0.4242,
     daily: [{ ...tokenCounts, date: "2026-10-21" }] };
   const tokens = { days: 7, summary: tokenCounts, by_provider: { codex: tokenCounts }, by_model: [model], pricing: { checked: "2026-11-17", priced_pct: 100 },
+    since: time - 6 * 86400000, until: time,
+    by_company: [{ ...tokenCounts, company: "OpenAI", models: [{ ...model, sources: ["codex"] }] }],
     daily: [model.daily[0], { date: "2026-10-22", total: 0, turns: 0 }], hourly: [], by_session: [{ ...tokenCounts, id: "abcdef0123456789", provider: "codex", first: time, last: time,
       folder: hostile, title: hostile, cwd: "D:\\work\\api", agents: 2, models: [{ ...tokenCounts, id: model.id, model: hostile }] }] };
   const closed = new Date(Date.now() - 600000).toISOString();
@@ -931,7 +933,8 @@ async function checkInsights() {
     if (action === "budget") data.setBudget(value);
     return { ok: true };
   });
-  ipcMain.handle("insights:export", () => ({ canceled: true }));
+  const exports = [];
+  ipcMain.handle("insights:export", (_event, ...args) => { exports.push(args); return { canceled: true }; });
   try {
     await win.loadFile(path.join(source, "ui/insights.html"));
     await win.webContents.insertCSS("*, *::before, *::after { animation: none !important; transition: none !important; }");
@@ -939,7 +942,25 @@ async function checkInsights() {
     assert.equal(await win.webContents.executeJavaScript(`document.querySelectorAll('canvas').length`), 1);
     assert.equal(await win.webContents.executeJavaScript(`!!document.querySelector('img') || !!window.injected`), false);
     assert.equal(await win.webContents.executeJavaScript(`document.getElementById('tab-tokens').classList.contains('active')`), true);
+    const costs = await win.webContents.executeJavaScript(`(() => {
+      const text = document.getElementById("companyCosts").textContent;
+      const total = document.getElementById("costTotal").textContent;
+      renderCompanyCosts({summary:{total:80,cost:0,unpriced:80,priced:false},coverage:{skipped_files:1},
+        by_company:[{company:"Google",total:80,unpriced:80,cost:0,models:[{model:"gemini-new",sources:["gemini"],cost:0,total:80,unpriced:80}]}]});
+      const warning = document.getElementById("costWarning").textContent;
+      const missing = document.getElementById("companyCosts").textContent;
+      renderCompanyCosts(state.tokens);
+      return { text, total, warning, missing };
+    })()`);
+    assert.ok(costs.text.includes("OpenAI") && costs.text.includes(hostile) && costs.text.includes("$0.42"));
+    assert.equal(costs.total, "$0.42");
+    assert.match(costs.warning, /Skipped 1 file.*80 tokens/);
+    assert.match(costs.missing, /Google.*Unpriced/);
+    assert.doesNotMatch(costs.missing, /\$0\.00/);
     await win.webContents.executeJavaScript(`document.getElementById('tokenModel').value = '0123456789abcdef'; document.getElementById('tokenModel').dispatchEvent(new Event('change'));`);
+    await win.webContents.executeJavaScript(`document.getElementById("costsCsv").click()`);
+    await wait(80);
+    assert.deepEqual(exports[0], ["costs-csv", 7, "all"]);
     assert.match(await win.webContents.executeJavaScript(`document.getElementById('dailyTokenBars').textContent`), /10-21/);
     assert.equal(await win.webContents.executeJavaScript(`document.querySelectorAll('#dailyTokenBars .daily-col').length`), 2);
     assert.equal(await win.webContents.executeJavaScript(`document.querySelector('#dailyTokenBars .daily-col:last-child .daily-bar').getBoundingClientRect().height`), 0, "zero days are not drawn as activity");

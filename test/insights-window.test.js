@@ -74,7 +74,7 @@ test("Insights IPC only accepts its own renderer and support reports omit sensit
   assert.equal(await handles["insights:export"](other, "diagnostics"), null);
   assert.equal(retries, 0);
   const own = { sender: win.webContents };
-  const report = (await handles["insights:get"](own)).diagnostics;
+  const report = (await handles["insights:get"](own, 7, "diagnostics")).diagnostics;
   assert.equal(report.providers[0].state, "fetch_failed");
   assert.doesNotMatch(JSON.stringify(report), /private|secret|sensitive|account|token/);
   await handles["insights:action"](own, "retry"); assert.equal(retries, 1);
@@ -96,7 +96,7 @@ test("Insights lists closed sessions and forwards Resume only from its own rende
     const module = { exports: {} };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/insights-window.js"), "utf8"), {
       module, __dirname: path.join(__dirname, "../src"), process,
-      require: (id) => id === "electron" ? electron : id === "./insights" ? { displayPrefs } : id === "./tokens" ? require("../src/tokens") : require(id),
+      require: (id) => id === "electron" ? electron : id === "./insights" ? { displayPrefs } : id === "./tokens" ? { scanTokens: () => null } : require(id),
     });
     module.exports.init({ cfg: { display: displayPrefs() }, insights: { data: { events: [], snoozeUntil: 0, lastSuccess: {} }, report: () => [], budgetView: () => ({}), error: false },
       sessions, resume: (key) => { resumed.push(key); return { ok: true, message: "Opening" }; }, save: () => true });
@@ -151,7 +151,7 @@ test("Insights skips transcript scans for device tabs and discards a scan from b
   const switched = await module.view(7, "sessions", fresh.tokenRevision);
   assert.equal(switched.tokensUnchanged, false, "a different tab needs its own fields");
   assert.equal(switched.tokens.summary.total, 8);
-  assert.deepEqual(scans[1], { codex: false, claude: true });
+  assert.deepEqual(scans[1], { codex: false, claude: true, gemini: true });
   assert.deepEqual((await module.view(7, "alerts")).events, []);
   assert.equal((await module.view(7, "overview")).tokens.summary.total, 8);
   assert.equal(scans.length, 2, "the new selection reuses its own scan");
@@ -217,6 +217,7 @@ test("the report shows each session's tokens and cost per model, and the totals 
       { ...counts(500, 0.25), id: "abcdef12", provider: "claude", title: null, folder: "api", agents: 0, first: 0, last: 1000, models: [{ ...counts(500, 0.25), model: "opus-5-5" }] },
     ] } });
   assert.match(report, /API-equivalent cost\*\*: \$1\.50\* over 2 sessions/);
+  assert.match(report, /Estimated API cost by company[\s\S]*Anthropic[\s\S]*claude-opus-5-5[\s\S]*\$1\.50/);
   assert.match(report, /## Models across sessions[\s\S]*\| Claude Code \/ opus-5-5 \| 2 \| 2 \| 2,000 \| 67% \| \$1\.50 \| 1,000 \| \$0\.75 \|/);
   assert.match(report, /\| Claude Code \/ mystery \| 1 \|[^\n]*\| — \|/, "a model without a price has no cost, not $0");
   assert.match(report, /\| \*\*All models\*\* \| \*\*2\*\* \|/);

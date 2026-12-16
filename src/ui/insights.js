@@ -424,7 +424,7 @@ function renderSummary(s) {
 
   const tokenSummary = s.tokens?.summary;
   const tokenFormatted = tokenSummary?.total ? formatTokens(tokenSummary.total) : "No data";
-  const tokenSub = tokenSummary?.cache_efficiency_pct ? `${tokenSummary.cache_efficiency_pct}% cache hit rate` : "Token readings";
+  const tokenSub = tokenSummary?.total ? `${formatUsd(tokenSummary)} estimated API cost` : "Token readings";
 
   const nextResetText = resets.length ? resetLabel(resets[0]) : "None reported";
   const nextResetSub = resets.length ? countdownLabel(resets[0]) : "";
@@ -658,7 +658,59 @@ function renderBurnAnalysis(s) {
   }
 }
 
+function renderCompanyCosts(tokens) {
+  const summary = tokens?.summary, coverage = tokens?.coverage;
+  const groups = tokens?.by_company || [];
+  const partial = coverage?.skipped_files || coverage?.truncated;
+  const label = (item) => item.total === item.unpriced ? "Unpriced" : formatUsd(item);
+  $("costsCsv").disabled = !groups.length;
+  $("costTotal").textContent = summary?.total ? label(summary) : tokens ? "No recorded usage" : "Unavailable";
+  $("costTotal").title = summary?.cost > 0 ? `USD ${summary.cost.toFixed(6)}` : "";
+  $("costPeriod").textContent = tokens?.since && tokens.until
+    ? `USD · ${shortDate.format(tokens.since)} – ${shortDate.format(tokens.until)} · ${clockTime.format(tokens.until)}` : "USD";
+  const warnings = [];
+  if (partial) warnings.push("Partial scan." + (coverage.skipped_files ? ` Skipped ${plural(coverage.skipped_files, "file")}.` : "")
+    + (coverage.truncated ? " Some records exceeded scan limits." : ""));
+  if (summary?.unpriced) warnings.push(`${plural(summary.unpriced, "token")} have no known rate. * marks a partial cost.`);
+  $("costWarning").hidden = !warnings.length;
+  $("costWarning").textContent = warnings.join(" ");
+  const grid = $("companyCosts");
+  grid.replaceChildren();
+  for (const g of groups) {
+    const card = node("article", null, "company-cost");
+    card.dataset.company = g.company;
+    const head = node("div", null, "company-head");
+    const name = node("h3", g.company);
+    const amount = node("strong", label(g));
+    if (g.cost > 0) amount.title = `USD ${g.cost.toFixed(6)}`;
+    head.append(name, amount);
+    const share = summary.cost > 0 ? Math.min(100, 100 * g.cost / summary.cost) : 0;
+    const info = node("div", null, "company-info");
+    info.append(node("span", formatTokens(g.total) + " tokens"),
+      node("span", g.cost > 0 ? `${share.toFixed(1)}% of priced cost` : "Rate unavailable"));
+    const track = node("div", null, "cost-track");
+    const fill = node("div");
+    fill.style.width = share + "%";
+    track.append(fill);
+    card.append(head, info, track);
+    for (const m of g.models) {
+      const row = node("div", null, "cost-model");
+      const title = node("span", m.model);
+      title.title = m.sources.map((id) => names[id] || id).join(", ") + " · " + plural(m.total, "token");
+      const price = node("strong", label(m));
+      if (m.cost > 0) price.title = `USD ${m.cost.toFixed(6)}`;
+      row.append(title, node("span", formatTokens(m.total), "cost-volume"), price);
+      card.append(row);
+    }
+    grid.append(card);
+  }
+  const checked = tokens?.pricing?.checked;
+  $("costBasis").textContent = summary?.total
+    ? `API list prices${checked ? " checked " + checked : ""}. Totals use unrounded costs. Actual charges depend on your plan, discounts and fees.` : "";
+}
+
 function renderTokenIntelligence(allTokens) {
+  renderCompanyCosts(allTokens);
   const select = $("tokenModel");
   const models = allTokens?.by_model || [];
   if (select && (document.activeElement !== select || !models.some((m) => m.id === tokenModel))) {
@@ -675,15 +727,14 @@ function renderTokenIntelligence(allTokens) {
       avg_turn_tokens: selected.turns ? Math.round(selected.total / selected.turns) : 0 } } : allTokens;
   const sources = allTokens?.coverage?.providers || ["claude", "codex"];
   if ($("modelCoverage")) $("modelCoverage").textContent = !allTokens ? "Could not read token usage. Try refreshing." : (sources.length
-    ? `From local ${sources.map((id) => names[id]).join(" and ")} transcripts. Other plan readings are under History.`
-    : "Enable Claude Code or Codex in Settings to see model usage.")
-    + (allTokens?.coverage?.skipped_files || allTokens?.coverage?.truncated ? " Coverage is partial: oversized, unreadable or excess logs were excluded." : "");
+    ? `Local sources · ${sources.map((id) => id === "gemini" ? "Gemini CLI" : names[id] || id).join(", ")}. Plan percentages do not count toward cost.`
+    : "Enable Claude Code, Codex or Gemini in Settings to see model usage.");
   const rows = $("modelUsageRows");
   if (rows) {
     rows.replaceChildren();
     for (const m of tokens?.by_model || []) {
       const row = node("tr");
-      for (const text of [`${names[m.provider] || m.provider || ""} · ${m.model}`, m.sessions ?? "—", m.total, m.input, m.cache_read, m.cache_write, m.output, m.reasoning, m.turns, formatUsd(m)])
+      for (const text of [`${names[m.provider] || m.provider || ""} · ${m.model}`, formatUsd(m), m.total, m.sessions ?? "—", m.input, m.cache_read, m.cache_write, m.output, m.reasoning, m.turns])
         row.append(node("td", typeof text === "number" ? text.toLocaleString() : text));
       rows.append(row);
     }
@@ -775,7 +826,7 @@ function renderTokenIntelligence(allTokens) {
         bar.hidden = !d.total;
         barWrap.append(bar);
         const label = node("span", d.label || d.date.slice(5), "daily-label");
-        col.title = `${d.date} · ${plural(d.total, "token")} · ${plural(d.turns, "response")}`;
+        col.title = `${d.date} · ${plural(d.total, "token")} · ${plural(d.turns, "response")}` + (d.total ? " · " + formatUsd(d) : "");
         col.setAttribute("aria-label", col.title);
         col.tabIndex = 0;
         col.onmouseenter = col.onfocus = () => { $("dailyDetail").textContent = col.title; };
@@ -1188,6 +1239,7 @@ $("recentSessionRows").addEventListener("click", async (e) => {
   message(r, r?.message || "Opening a terminal…");
 });
 $("tokenModel").onchange = () => { tokenModel = $("tokenModel").value; if (state) renderTokenIntelligence(state.tokens); };
+$("costsCsv").onclick = async () => message(await api.export("costs-csv", Number($("period").value), "all"), "Cost breakdown saved.");
 for (const [id, format] of [["modelsCsv", "models-csv"], ["modelsDailyCsv", "models-daily-csv"], ["sessionsCsv", "sessions-csv"], ["modelsJson", "models-json"]]) {
   $(id).onclick = async () => message(await api.export(format, Number($("period").value), tokenModel), "Export saved.");
 }

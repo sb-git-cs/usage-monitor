@@ -1,14 +1,13 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const readline = require("node:readline");
-const { claudeConfigDir, codexHome } = require("./paths");
-const { costOf, PRICES_CHECKED } = require("./pricing");
+const { claudeConfigDir, codexHome, geminiHome } = require("./paths");
+const { costOf, modelIdentity, PRICES_CHECKED } = require("./pricing");
 const { periodStart } = require("./report-period");
 const fileCache = new Map();
 const MAX_CACHED_ROWS = 20_000;
 let cachedRows = 0;
-const MAX_FILES = 1000, MAX_BYTES = 32 * 1024 * 1024;
+const MAX_FILES = 1000, MAX_LINE = 8 * 1024 * 1024;
 const count = (n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : 0;
 const modelName = (value, fallback) => typeof value === "string" && value.trim() ? value.replace(/[\u0000-\u001f]/g, "").trim().slice(0, 160) : fallback;
 const digest = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
@@ -19,7 +18,8 @@ function parse(text) { try { return JSON.parse(text); } catch { return null; } }
 function usage(u, codex = false) {
   const input = count(u.input_tokens), output = count(u.output_tokens);
   const cached = codex ? Math.min(input, count(u.cached_input_tokens)) : count(u.cache_read_input_tokens);
-  const written = codex ? Math.min(input - cached, count(u.cache_write_input_tokens)) : count(u.cache_creation_input_tokens);
+  const written = codex ? Math.min(input - cached, count(u.cache_write_input_tokens))
+    : count(u.cache_creation_input_tokens ?? (count(u.cache_creation?.ephemeral_1h_input_tokens) + count(u.cache_creation?.ephemeral_5m_input_tokens)));
   return { input: codex ? input - cached - written : input, output, cache_read: cached, cache_write: written,
     cache_write_1h: codex ? 0 : Math.min(written, count(u.cache_creation?.ephemeral_1h_input_tokens)),
     reasoning: Math.min(output, count(codex ? u.reasoning_output_tokens : u.output_tokens_details?.thinking_tokens)) };
@@ -44,9 +44,9 @@ async function claudeRows(lines, meta = {}) {
     // The same response is repeated in a resumed session's file; the id and request identify it across files.
     messages.set(key, { t: prior?.t || Date.parse(j.timestamp || j.created_at), ...value,
       key: j.message?.id ? `${j.message.id}:${j.requestId || ""}` : null,
-      model: modelName(j.message?.model || j.model, "claude-unknown").replace(/^claude-/, ""),
+      model: modelName(j.message?.model || j.model, prior?.model || "claude-unknown").replace(/^claude-/, ""),
       // Priced differently: fast mode and US-only inference.
-      ...(u.speed === "fast" ? { speed: "fast" } : {}), ...(u.inference_geo === "us" ? { geo: "us" } : {}) });
+      ...(u.speed === "fast" || prior?.speed ? { speed: "fast" } : {}), ...(u.inference_geo === "us" || prior?.geo ? { geo: "us" } : {}) });
   }
   return [...messages.values()].filter((m) => m.input || m.output || m.cache_read || m.cache_write);
 }
@@ -69,7 +69,8 @@ async function codexRows(lines, meta = {}) {
       if (previous && Object.keys(current).every((k) => current[k] === previous[k])) continue;
       if (previous && current.input_tokens >= previous.input_tokens && current.output_tokens >= previous.output_tokens)
         u = Object.fromEntries(Object.keys(current).map((k) => [k, Math.max(0, current[k] - previous[k])]));
-      // An initial cumulative snapshot may include an earlier, resumed conversation.
+      // Prefer the last turn on resume. Some clients only provide cumulative counters.
+      else if (!u) u = current;
       previous = current;
     } else {
       const key = `${j.timestamp}|${JSON.stringify(u)}`;
@@ -79,24 +80,83 @@ async function codexRows(lines, meta = {}) {
     if (!u) continue;
     const value = usage(u, true);
     if (!value.input && !value.output && !value.cache_read && !value.cache_write) continue;
-    items.push({ t: Date.parse(j.timestamp), model, ...value });
+    // A rollout may still be in sessions when its archived copy is scanned.
+    const key = meta.id ? "codex:" + digest(JSON.stringify([meta.id, j.timestamp, cumulative ? previous : value])) : null;
+    items.push({ key, t: Date.parse(j.timestamp), model: modelName(info.model || j.payload.model, model), ...value });
   }
   return items;
 }
-// Reads run asynchronously and yield after each parsed file, so a first scan of weeks of
-// transcripts does not freeze the chips and flyout, which share the main process.
-const yieldTurn = () => new Promise((resolve) => setImmediate(resolve));
-async function* transcriptLines(file, state) {
-  const input = fs.createReadStream(file, { encoding: "utf8", highWaterMark: 64 * 1024 });
-  const lines = readline.createInterface({ input, crlfDelay: Infinity });
-  try {
-    for await (const line of lines) {
-      if (line.length > 8 * 1024 * 1024) state.truncated = true;
-      else if (line.length) yield line;
+// Gemini CLI appends the full message again when usage arrives. Older JSON sessions
+// may coexist with their migrated JSONL copy. Keep one reading per response.
+async function geminiRows(lines, meta) {
+  const messages = new Map();
+  for await (const line of lines) {
+    const record = parse(line);
+    if (!record) continue;
+    if (record.sessionId && Array.isArray(record.directories)) meta.cwd = text(record.directories[0], 1024);
+    if (text(record.summary)) meta.title = text(record.summary);
+    for (const msg of Array.isArray(record.messages) ? record.messages : [record]) {
+      const u = msg?.tokens;
+      if (msg?.type !== "gemini" || !u) continue;
+      const input = count(u.input) + count(u.tool), cached = Math.min(input, count(u.cached));
+      const reasoning = count(u.thoughts), output = count(u.output) + reasoning;
+      if (!input && !output) continue;
+      const key = msg.id ? "gemini:" + msg.id : null;
+      messages.set(key || messages.size, { key, t: Date.parse(msg.timestamp), model: modelName(msg.model, "gemini-unknown"),
+        input: input - cached, output, reasoning, cache_read: cached, cache_write: 0 });
     }
-  } finally {
-    lines.close();
-    input.destroy();
+  }
+  return [...messages.values()];
+}
+
+// Filter raw bytes before decoding JSON. A multi-GB log can consist almost entirely
+// of tool output. Bound individual records, never discard the rest of a session.
+const yieldTurn = () => new Promise((resolve) => setImmediate(resolve));
+async function* transcriptLines(file, state, provider, meta) {
+  const fields = {
+    claude: ['"usage"', '"aiTitle"'],
+    codex: ['"token_count"', '"turn_context"', '"session_meta"'],
+    gemini: ['"tokens"', '"sessionId"', '"summary"'],
+  }[provider].map((field) => Buffer.from(field));
+  const input = fs.createReadStream(file, { highWaterMark: 512 * 1024 });
+  let parts = [], size = 0, relevant = false, suffix = "";
+  function take(part, complete) {
+    size += part.length;
+    if (size <= MAX_LINE) parts.push(part);
+    if (!relevant) {
+      relevant = fields.some((f) => part.includes(f));
+      if (!relevant && suffix) {
+        const boundary = suffix + part.toString("latin1", 0, 16);
+        relevant = fields.some((f) => boundary.includes(f.toString()));
+      }
+      if (!complete) suffix = part.toString("latin1", Math.max(0, part.length - 16));
+    }
+    if (!complete) return;
+    let line;
+    if (size > MAX_LINE) {
+      // Oversize tool output without a usage field cannot contribute tokens.
+      if (relevant || parts[0]?.[0] !== 0x7b) state.truncated = true;
+    } else if (relevant || (provider === "claude" && !meta.cwd && size <= 65536 && parts.some((p) => p.includes('"cwd"')))) {
+      line = (parts.length === 1 ? parts[0] : Buffer.concat(parts, size)).toString("utf8");
+    }
+    parts.length = 0;
+    size = 0;
+    relevant = false;
+    suffix = "";
+    return line;
+  }
+  for await (const chunk of input) {
+    let start = 0, end;
+    while ((end = chunk.indexOf(10, start)) !== -1) {
+      const line = take(chunk.subarray(start, end), true);
+      if (line) yield line;
+      start = end + 1;
+    }
+    if (start < chunk.length) take(chunk.subarray(start), false);
+  }
+  if (size) {
+    const line = take(Buffer.alloc(0), true);
+    if (line) yield line;
   }
 }
 
@@ -115,15 +175,22 @@ function cacheFile(file, value) {
   fileCache.set(file, value);
   cachedRows += value.items.length;
 }
-async function filesIn(root, since, coverage, depth = 0, files = []) {
-  let entries; try { entries = await fs.promises.readdir(root, { withFileTypes: true }); } catch { return files; }
+async function filesIn(root, since, coverage, provider, depth = 0, files = []) {
+  let entries; try { entries = await fs.promises.readdir(root, { withFileTypes: true }); } catch (err) {
+    if (err.code !== "ENOENT") coverage.skipped_files++;
+    return files;
+  }
   // Limit outstanding stat calls. Preserve directory order for equal modification times.
   for (let start = 0; start < entries.length; start += 24) {
     if (files.length >= MAX_FILES * 5) { coverage.truncated = true; break; }
     const batch = await Promise.all(entries.slice(start, start + 24).map(async (entry) => {
       const file = path.join(root, entry.name);
-      if (entry.isDirectory() && depth < 3) return { dir: file };
-      if (!entry.isFile() || !entry.name.endsWith(".jsonl")) return;
+      if (entry.isDirectory() && depth < 3) {
+        if (provider === "gemini" && depth === 1 && entry.name !== "chats") return;
+        return { dir: file };
+      }
+      if (!entry.isFile()) return;
+      if (provider === "gemini" ? depth < 2 || !/\.jsonl?$/.test(entry.name) : !entry.name.endsWith(".jsonl")) return;
       try {
         const stat = await fs.promises.stat(file);
         if (stat.mtimeMs >= since) return { file, stat };
@@ -132,7 +199,7 @@ async function filesIn(root, since, coverage, depth = 0, files = []) {
     for (const entry of batch) {
       if (!entry) continue;
       if (files.length >= MAX_FILES * 5) { coverage.truncated = true; break; }
-      if (entry.dir) await filesIn(entry.dir, since, coverage, depth + 1, files);
+      if (entry.dir) await filesIn(entry.dir, since, coverage, provider, depth + 1, files);
       else files.push(entry);
     }
   }
@@ -146,15 +213,16 @@ function sessionFile(provider, file) {
   return { file: path.join(path.dirname(dir), `${path.basename(dir)}.jsonl`), agent: true };
 }
 async function readTranscript(provider, { file, stat }, coverage) {
-  if (stat.size > MAX_BYTES) { coverage.skipped_files++; return null; }
   const cached = fileCache.get(file);
   if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size) return cached;
   try {
     const state = { truncated: false }, meta = {};
-    const lines = transcriptLines(file, state);
+    const legacy = provider === "gemini" && file.endsWith(".json");
+    if (legacy && stat.size > 32 * 1024 * 1024) { coverage.skipped_files++; return null; }
+    const lines = legacy ? [await fs.promises.readFile(file, "utf8")] : transcriptLines(file, state, provider, meta);
     const owner = sessionFile(provider, file);
-    const session = digest(`${provider}|${owner.file}`);
-    const items = await (provider === "claude" ? claudeRows(lines, meta) : codexRows(lines, meta));
+    const items = await ({ claude: claudeRows, codex: codexRows, gemini: geminiRows })[provider](lines, meta);
+    const session = digest(`${provider}|${meta.id || owner.file}`);
     const data = { mtime: stat.mtimeMs, size: stat.size, truncated: state.truncated, session, agent: owner.agent, meta,
       items: items.map((item) => ({ ...item, provider, session, cost: costOf(provider, item.model, item) })) };
     cacheFile(file, data);
@@ -180,7 +248,7 @@ async function* transcripts(provider, files, coverage) {
 
 // metas: session id -> { cwd, title, codexId, agents }, from the transcripts read.
 async function scan(provider, root, since, now, coverage, metas) {
-  const files = (await filesIn(root, since, coverage)).sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+  const files = (await filesIn(root, since, coverage, provider)).sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
   if (files.length > MAX_FILES) coverage.truncated = true;
   const result = [];
   for await (const cached of transcripts(provider, files.slice(0, MAX_FILES), coverage)) {
@@ -219,7 +287,8 @@ async function codexTitles(codexDir) {
   }
   return titles;
 }
-const round = (usd) => Math.round(usd * 1e6) / 1e6;
+// Keep sub-cent amounts through aggregation, including single cached tokens.
+const round = (usd) => Math.round(usd * 1e9) / 1e9;
 // The last part of the folder; a drive or file-system root keeps its own name (D:, /).
 function folderName(cwd) {
   if (!cwd) return null;
@@ -228,21 +297,53 @@ function folderName(cwd) {
 }
 const finish = (x) => ({ ...x, cost: round(x.cost), priced: x.unpriced === 0 });
 function dayKey(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
-async function scanTokens({ days = 7, enabled = {}, claudeDir = claudeConfigDir, codexDir = codexHome, now = Date.now } = {}) {
+// The model determines the price and company. Keep client-specific rows for drill-down
+// and merge the same model across clients here. Never sum percentages or rounded cents.
+function companyBreakdown(models) {
+  const groups = new Map();
+  for (const m of models) {
+    const { company, key } = modelIdentity(m.provider, m.model);
+    if (!groups.has(company)) groups.set(company, { ...empty(), company, models: new Map() });
+    const group = groups.get(company);
+    if (!group.models.has(key)) group.models.set(key, { ...empty(), model: key, sources: [] });
+    const row = group.models.get(key);
+    if (!row.sources.includes(m.provider)) row.sources.push(m.provider);
+    for (const field of Object.keys(empty())) {
+      const amount = m[field] ?? (field === "unpriced" && m.priced === false ? m.total : 0);
+      group[field] += amount;
+      row[field] += amount;
+    }
+  }
+  const byCost = (a, b) => b.cost - a.cost || b.total - a.total;
+  return [...groups.values()].map(({ models, ...group }) => ({
+    ...finish(group), models: [...models.values()].map(finish).sort(byCost),
+  })).sort(byCost);
+}
+
+async function scanTokens({ days = 7, enabled = {}, claudeDir = claudeConfigDir, codexDir = codexHome, geminiDir = geminiHome, now = Date.now } = {}) {
   const nowMs = typeof now === "function" ? now() : now;
   const numDays = [1, 7, 14, 30].includes(Number(days)) ? Number(days) : 7;
   const today = new Date(nowMs), since = periodStart(nowMs, numDays);
   const firstDay = new Date(since);
   firstDay.setHours(0, 0, 0, 0);
   const coverage = { providers: ["claude", "codex"].filter((id) => enabled[id] !== false), skipped_files: 0, truncated: false };
+  if (enabled.gemini === true) coverage.providers.push("gemini");
   const root = (value) => typeof value === "function" ? value() : value;
   // Files are newest first, so the copy in the resumed session is the one kept.
-  const seenKeys = new Set(), metas = new Map();
-  const claude = enabled.claude === false ? [] : (await scan("claude", path.join(root(claudeDir), "projects"), since, nowMs, coverage, metas))
-    .filter((i) => !i.key || (!seenKeys.has(i.key) && seenKeys.add(i.key)));
-  const items = enabled.codex === false ? claude : [...claude, ...await scan("codex", path.join(root(codexDir), "sessions"), since, nowMs, coverage, metas)];
+  const seenKeys = new Set(), metas = new Map(), items = [];
+  const locations = { claude: [claudeDir, "projects"], codex: [codexDir, "sessions", "archived_sessions"], gemini: [geminiDir, "tmp"] };
+  for (const provider of coverage.providers) {
+    const [dir, ...folders] = locations[provider];
+    for (const folder of folders) {
+      for (const item of await scan(provider, path.join(root(dir), folder), since, nowMs, coverage, metas)) {
+        if (item.key && seenKeys.has(item.key)) continue;
+        if (item.key) seenKeys.add(item.key);
+        items.push(item);
+      }
+    }
+  }
   const titles = enabled.codex === false ? new Map() : await codexTitles(root(codexDir));
-  const summary = empty(), byProvider = { claude: empty(), codex: empty() }, models = new Map(), sessions = new Map(), daily = new Map();
+  const summary = empty(), byProvider = Object.fromEntries(coverage.providers.map((p) => [p, empty()])), models = new Map(), sessions = new Map(), daily = new Map();
   const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, label: `${hour}:00`, tokens: 0, turns: 0 }));
   for (const item of items) {
     add(summary, item); add(byProvider[item.provider], item);
@@ -271,10 +372,11 @@ async function scanTokens({ days = 7, enabled = {}, claudeDir = claudeConfigDir,
   summary.sessions = sessions.size;
   const pricing = { basis: "API list prices", checked: PRICES_CHECKED, unpriced_tokens: summary.unpriced,
     priced_pct: summary.total ? Math.round((summary.total - summary.unpriced) / summary.total * 1000) / 10 : 100 };
-  return { days: numDays, summary: finish(summary), coverage, pricing,
+  return { days: numDays, since, until: nowMs, summary: finish(summary), coverage, pricing,
+    by_company: companyBreakdown(models.values()),
     by_provider: Object.fromEntries(coverage.providers.map((id) => [id, finish(byProvider[id])])),
     // Cumulative per model: every session that used it, and what an average session spent on it.
-    by_model: [...models.values()].map(({ days, sessions: used, ...m }) => ({ ...finish(m), cached: m.cache_read,
+    by_model: [...models.values()].map(({ days, sessions: used, ...m }) => ({ ...finish(m), company: modelIdentity(m.provider, m.model).company, cached: m.cache_read,
       pct: summary.total ? Math.round(m.total / summary.total * 100) : 0, sessions: used.size,
       avg_session_tokens: Math.round(m.total / used.size), avg_session_cost: round(m.cost / used.size),
       daily: [...days.values()].map(finish).sort((a, b) => a.date.localeCompare(b.date)) })).sort((a, b) => b.total - a.total),
@@ -289,7 +391,8 @@ async function scanTokens({ days = 7, enabled = {}, claudeDir = claudeConfigDir,
 }
 const csvCell = (v) => `"${String(v ?? "").replace(/"/g, '""').replace(/^[=+@-]/, "'$&")}"`;
 // Blank when nothing in the row has a list price.
-const usd = (x) => (Number.isFinite(x.cost) && (x.priced || x.cost > 0) ? x.cost.toFixed(4) : "");
+const usd = (x) => (Number.isFinite(x.cost) && (x.priced || x.cost > 0)
+  ? x.cost.toFixed(9).replace(/(\.\d{4}\d*?)0+$/, "$1") : "");
 const iso = (t) => (Number.isFinite(t) ? new Date(t).toISOString() : "");
 // Exports. A selected model limits every format to that model, and sessions to their use of it.
 function modelExport(tokens, format, selected = "all") {
@@ -312,13 +415,17 @@ function modelExport(tokens, format, selected = "all") {
       pricing = { ...pricing, unpriced_tokens: unpriced, priced_pct: total ? Math.round((total - unpriced) / total * 1000) / 10 : 100 };
     }
     return JSON.stringify({ unit: "observed_tokens", cost_unit: "USD at API list prices; subscription plans are not billed per token", days: tokens?.days,
-      coverage: tokens?.coverage, pricing, by_model: models,
+      since: tokens?.since, until: tokens?.until, coverage: tokens?.coverage, pricing, by_company: companyBreakdown(models), by_model: models,
       by_session: sessions.map((s) => ({ ...name(s), agents: s.agents, total: s.total, cost: s.cost, priced: s.priced, models: s.models })) }, null, 2);
   }
   const fields = (m) => [m.turns, m.total, m.input, m.cache_read, m.cache_write, m.output, m.reasoning, usd(m)];
   const head = ["observations", "total_tokens", "input_uncached", "cache_read", "cache_write", "output", "reasoning_subset", "api_cost_usd"];
   let header, rows;
-  if (format === "sessions-csv") {
+  if (format === "costs-csv") {
+    header = ["company", "model", "sources", "total_tokens", "unpriced_tokens", "api_cost_usd"];
+    rows = companyBreakdown(models).flatMap((g) => g.models.map((m) => [g.company, m.model, m.sources.join(" + "), m.total, m.unpriced,
+      m.total > m.unpriced ? m.cost.toFixed(9) : ""]));
+  } else if (format === "sessions-csv") {
     header = ["provider", "session", "folder", "title", "first_seen", "last_seen", "model", ...head];
     rows = sessions.flatMap((s) => s.models.map((m) => { const n = name(s); return [n.provider, n.session, n.folder, n.title, n.first, n.last, m.model, ...fields(m)]; }));
   } else if (format === "models-daily-csv") {
@@ -330,4 +437,4 @@ function modelExport(tokens, format, selected = "all") {
   }
   return [header.join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\n");
 }
-module.exports = { scanTokens, modelExport };
+module.exports = { scanTokens, modelExport, companyBreakdown };

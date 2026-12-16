@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.20.0 — 2026-12-16
+
+- **See estimated API costs by company and model.** Open **Insights → Models** for a USD total, each company's share of priced usage, and the models behind each subtotal. The same model used through multiple tools counts toward one company. Model details still show the tool that recorded the usage.
+- **Include large sessions and archived conversations.** The scanner now reads large Claude Code and Codex logs in chunks, including logs previously skipped above 32 MB. It also reads archived Codex sessions and Gemini CLI chat records for enabled providers. Duplicate records from archived or migrated sessions count once.
+- **Price more models.** Added rates for GPT-6.3 Astra, GPT-6.2 Astra and Sol, additional Codex models, and selected Gemini and Grok models. The estimate uses API list prices for recorded tokens. Subscription fees, credits and other charges can make your bill differ. Insights flags incomplete scans and shows unpriced tokens separately.
+- **Export the breakdown.** Cost CSV includes one row per company and model across the whole period. The Markdown report and model JSON include company subtotals. The model filter applies to the detailed exports.
+
 ## 1.19.0 — 2026-12-12
 
 - **Jump from a chip to its card.** Click a plan or the Sessions chip to open the panel with the matching card highlighted. Each plan chip has a bar for the percentage it displays. A corner flag warns when another quota window reaches the alert threshold, and a dashed outline marks a cached reading.

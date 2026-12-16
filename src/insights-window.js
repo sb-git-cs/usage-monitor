@@ -93,8 +93,19 @@ function generateReport(v) {
   for (const w of v.burn || []) {
     lines.push(`| ${md(NAMES[w.provider] || w.provider)} (${md(w.label)}) | ${Math.round(w.used)}% | ${w.burn_rate}%/h | ${w.safe_rate != null ? `${w.safe_rate}%/h` : "—"} | ${w.hours_to_reset != null ? `${w.hours_to_reset}h` : "—"} | ${md(STATUS[w.status] || w.status)} |`);
   }
+  if (v.tokens?.coverage?.truncated || v.tokens?.coverage?.skipped_files) {
+    lines.push("", "**Partial cost estimate.** Some local usage records could not be included.");
+  }
   if (v.tokens?.summary?.total) {
     const sm = v.tokens.summary;
+    const groups = v.tokens.by_company || tokens.companyBreakdown(v.tokens.by_model || []);
+    lines.push("", "## Estimated API cost by company", "USD at list prices for observed tokens. Subscription fees, tools and credits are excluded.",
+      "", "| Company | Model | Tokens | Unpriced tokens | API cost |", "|---|---|---:|---:|---:|");
+    for (const g of groups) {
+      lines.push(`| **${md(g.company)}** | **Subtotal** | **${g.total.toLocaleString()}** | ${g.unpriced.toLocaleString()} | **${usd(g)}** |`);
+      for (const m of g.models) lines.push(`| ${md(g.company)} | ${md(m.model)} | ${m.total.toLocaleString()} | ${m.unpriced.toLocaleString()} | ${usd(m)} |`);
+    }
+    lines.push(`| **All companies** | | **${sm.total.toLocaleString()}** | ${sm.unpriced.toLocaleString()} | **${usd(sm)}** |`);
     lines.push(
       "",
       "## Tokens",
@@ -115,7 +126,7 @@ function generateReport(v) {
     `- **Recorded this cycle**: ${v.budget?.used ? gb(v.budget.used) : "0 GB"}`,
     `- **Cycle**: ${v.budget?.start ? new Date(v.budget.start).toLocaleDateString() : "—"} to ${v.budget?.end ? new Date(v.budget.end).toLocaleDateString() : "—"}`
   );
-  lines.push("", "## Model usage", "Observed Claude Code and Codex transcript tokens. Reasoning is included in output; totals count cached input once.",
+  lines.push("", "## Model usage", "Observed local transcript tokens. Output includes reasoning and totals count cached input once.",
     "| Provider / model | Total | Uncached input | Cache read | Cache write | Output | Reasoning subset | API cost |", "|---|---:|---:|---:|---:|---:|---:|---:|");
   for (const m of v.tokens?.by_model || []) {
     lines.push(`| ${md(NAMES[m.provider] || m.provider)} / ${md(m.model)} | ${m.total} | ${m.input} | ${m.cache_read} | ${m.cache_write} | ${m.output} | ${m.reasoning} | ${usd(m)} |`);
@@ -171,7 +182,7 @@ async function tokensFor(days) {
   // A switch during a slow scan invalidates the result for views and exports alike.
   for (;;) {
     const version = selection;
-    const enabled = { claude: providerOn("claude"), codex: providerOn("codex") };
+    const enabled = { claude: providerOn("claude"), codex: providerOn("codex"), gemini: providerOn("gemini") };
     const key = JSON.stringify([days, enabled]);
     let cached = tokenScans.get(key);
     if (!cached || Date.now() - cached.at >= TOKENS_TTL_MS) {
@@ -272,7 +283,8 @@ async function view(days, tab = null, previous = null) {
     tokens: tokensUnchanged ? null : !tab || !tokens ? tokens : tab === "usage" ? { hourly: tokens.hourly }
       : tab === "overview" ? { summary: tokens.summary }
       : tab === "sessions" ? { by_session: tokens.by_session, summary: tokens.summary, pricing: tokens.pricing }
-      : { by_model: tokens.by_model, summary: tokens.summary, daily: tokens.daily, coverage: tokens.coverage },
+      : { by_model: tokens.by_model, by_company: tokens.by_company, pricing: tokens.pricing, since: tokens.since, until: tokens.until,
+        summary: tokens.summary, daily: tokens.daily, coverage: tokens.coverage },
     active_sessions: activeSessions,
     recent_sessions: needs("sessions") ? recentSessions() : [],
   };
@@ -297,6 +309,7 @@ function init(context) {
       ctx.cfg.display = displayPrefs(value);
       if (ctx.save() === false) return { error: "Could not save display settings. Check available space and folder permissions." };
     } else if (action === "retry") {
+      for (const [key, scan] of tokenScans) if (Number.isFinite(scan.at)) tokenScans.delete(key);
       if (ctx.refresh) ctx.refresh();
     } else if (action === "network") {
       if (ctx.openNetwork) ctx.openNetwork();
@@ -311,9 +324,9 @@ function init(context) {
   });
 
   ipcMain.handle("insights:export", async (e, format, days, model) => {
-    if (!own(e) || !["csv", "json", "diagnostics", "report", "battery-csv", "models-csv", "models-daily-csv", "models-json", "sessions-csv"].includes(format)) return null;
+    if (!own(e) || !["csv", "json", "diagnostics", "report", "battery-csv", "models-csv", "models-daily-csv", "models-json", "sessions-csv", "costs-csv"].includes(format)) return null;
     if (model != null && model !== "all" && !/^[a-f0-9]{16}$/.test(model)) return { error: "Select a valid model." };
-    const ext = ["csv", "battery-csv", "models-csv", "models-daily-csv", "sessions-csv"].includes(format) ? "csv" : format === "report" ? "md" : "json";
+    const ext = format === "csv" || format.endsWith("-csv") ? "csv" : format === "report" ? "md" : "json";
     const result = await dialog.showSaveDialog(win, {
       defaultPath: path.join(app.getPath("downloads"), `usage-${format}.${ext}`),
       filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
@@ -322,7 +335,11 @@ function init(context) {
     try {
       let content;
       if (format === "diagnostics") content = JSON.stringify(diagnostic(), null, 2);
-      else if (format.startsWith("models-") || format === "sessions-csv") content = modelExport(await tokensFor([1, 7, 14, 30].includes(days) ? days : 7), format, model);
+      else if (format.startsWith("models-") || format === "sessions-csv" || format === "costs-csv") {
+        const data = await tokensFor([1, 7, 14, 30].includes(days) ? days : 7);
+        if (!data) return { error: "Could not read token usage. Refresh and try again." };
+        content = modelExport(data, format, model);
+      }
       else if (format === "report") content = generateReport(await view(days));
       else if (format === "battery-csv") content = ctx.battery.csv(days);
       else if (format === "json") content = JSON.stringify({ ...JSON.parse(ctx.insights.export(days, format, providerOn)), battery: ctx.battery?.view(days) }, null, 2);

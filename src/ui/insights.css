@@ -175,6 +175,7 @@ h4 { font-size: 13px; font-weight: 600; margin: 0; }
 body.refreshing-providers #globalHealthBadge { visibility: hidden; }
 .tab-panel[aria-busy="true"] > * { display: none; }
 .tab-panel[aria-busy="true"]::before { content: "Loading…"; color: var(--muted); }
+#tab-tokens[aria-busy="true"]::before { content: "Calculating API costs from local sessions…"; }
 
 .status-dot.warning {
   background: var(--amber);
@@ -1254,6 +1255,32 @@ button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 
   .session-pager { margin-left: 0; }
 }
 .model-report-controls select { max-width: min(100%, 360px); }
+.cost-heading, .company-head, .company-info, .cost-total {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px;
+}
+.cost-section { font-variant-numeric: tabular-nums; }
+.cost-total { justify-content: flex-start; align-items: baseline; margin-top: 5px; color: var(--muted); font-size: 12px; }
+#costTotal { color: var(--text); font-size: 30px; line-height: 1.12; letter-spacing: -.03em; overflow-wrap: anywhere; }
+#costWarning { background: var(--amber-bg); color: var(--text); border-left: 3px solid var(--amber); padding: 9px 12px; font-size: 13px; }
+#companyCosts {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 12px; margin: 16px 0 12px;
+}
+.company-cost { --tint: var(--accent); min-width: 0; background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px 10px; }
+.company-cost[data-company="Anthropic"] { --tint: #e38a65; }
+.company-cost[data-company="OpenAI"] { --tint: var(--emerald); }
+.company-head h3 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.company-head h3::before { content: ""; background: var(--tint); width: 9px; height: 9px; border-radius: 50%; }
+.company-head strong { font-size: 19px; letter-spacing: -.02em; }
+.company-info { margin: 4px 0 9px; color: var(--muted); font-size: 12px; }
+.cost-track { height: 4px; border-radius: 4px; background: var(--border); margin-bottom: 8px; }
+.cost-track div { border-radius: inherit; height: 100%; background: var(--tint); }
+.cost-model { display: grid; align-items: baseline; grid-template-columns: minmax(0, 1fr) auto minmax(72px, auto); gap: 10px; padding: 7px 0; font-size: 13px; }
+.cost-model + .cost-model { border-top: 1px solid var(--border); }
+.cost-model span:first-child { overflow-wrap: anywhere; color: var(--text-secondary); }
+.cost-volume { color: var(--muted); font-size: 12px; }
+.cost-model strong { text-align: right; }
+.cost-section .fine { margin: 4px 0 0; }
 #modelUsageRows td:first-child, #sessionUsageRows td { white-space: normal; overflow-wrap: anywhere; }
 #recentSessionRows td { white-space: normal; overflow-wrap: anywhere; }
 #recentSessionRows .btn { padding: 3px 10px; }

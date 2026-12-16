@@ -200,11 +200,23 @@
 
     <!-- MODELS -->
     <div id="tab-tokens" class="tab-panel active" role="tabpanel">
+      <section class="section-card cost-section" aria-labelledby="costHeading">
+        <div class="cost-heading">
+          <div>
+            <h2 id="costHeading">Estimated API cost</h2>
+            <div class="cost-total"><strong id="costTotal"></strong><span id="costPeriod"></span></div>
+          </div>
+          <button class="btn btn-secondary" id="costsCsv" title="All companies and models in this period">Cost CSV</button>
+        </div>
+        <p id="costWarning" role="status" hidden></p>
+        <div id="companyCosts"></div>
+        <p id="costBasis" class="fine"></p>
+        <p id="modelCoverage" class="fine"></p>
+      </section>
       <section class="section-card">
         <div class="section-head">
           <div>
-            <h2>Model usage</h2>
-            <p id="modelCoverage" class="fine"></p>
+            <h2>Model details</h2>
           </div>
         </div>
 
@@ -215,7 +227,7 @@
           <button class="btn btn-ghost" id="modelsJson">Model JSON</button>
         </div>
         <div id="tokenKpiGrid" class="token-kpis"></div>
-        <div class="table-container model-table mt-md" tabindex="0" role="region" aria-label="Usage by model"><table class="data-table"><thead><tr><th>Provider / Model</th><th>Sessions</th><th>Total</th><th title="Uncached input tokens">Input</th><th>Cache read</th><th>Cache write</th><th>Output</th><th>Reasoning*</th><th>Responses</th><th>API cost†</th></tr></thead><tbody id="modelUsageRows"></tbody></table></div>
+        <div class="table-container model-table mt-md" tabindex="0" role="region" aria-label="Usage by model"><table class="data-table"><thead><tr><th>Tool / Model</th><th>API cost†</th><th>Total</th><th>Sessions</th><th title="Uncached input tokens">Input</th><th>Cache read</th><th>Cache write</th><th>Output</th><th>Reasoning*</th><th>Responses</th></tr></thead><tbody id="modelUsageRows"></tbody></table></div>
         <p class="fine">Input excludes cache reads and writes. *Reasoning is included in output. †Estimates use API list prices. A dash means no price is available.</p>
 
         <div class="two-col-grid mt-lg">
