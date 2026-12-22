@@ -205,13 +205,26 @@
           <div>
             <h2 id="costHeading">Estimated API cost</h2>
             <div class="cost-total"><strong id="costTotal"></strong><span id="costPeriod"></span></div>
+            <p id="costChange" class="cost-change" role="status" hidden></p>
           </div>
           <button class="btn btn-secondary" id="costsCsv" title="All companies and models in this period">Cost CSV</button>
         </div>
         <p id="costWarning" role="status" hidden></p>
         <div id="companyCosts"></div>
+        <div id="toolCosts" class="tool-costs" hidden></div>
         <p id="costBasis" class="fine"></p>
         <p id="modelCoverage" class="fine"></p>
+      </section>
+      <section class="section-card" aria-labelledby="projectHeading">
+        <div class="cost-heading">
+          <div>
+            <h2 id="projectHeading">Cost by project</h2>
+            <p class="fine">A project is the folder a session ran in. Select one to see its sessions.</p>
+          </div>
+          <button class="btn btn-secondary" id="projectsCsv" title="Every project in this period">Project CSV</button>
+        </div>
+        <div class="table-container project-table mt-md" tabindex="0" role="region" aria-label="Cost by project"><table class="data-table"><thead><tr><th>Project</th><th>API cost</th><th>Share</th><th id="projectBefore">Previous period</th><th>Sessions</th><th>Tokens</th></tr></thead><tbody id="projectRows"></tbody></table></div>
+        <button class="btn btn-ghost mt-md" id="projectMore" type="button" hidden></button>
       </section>
       <section class="section-card">
         <div class="section-head">

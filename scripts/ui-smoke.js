@@ -907,15 +907,17 @@ async function checkInsights() {
     cost: 0.4242, unpriced: 0, priced: true, sessions: 1 };
   const model = { ...tokenCounts, id: "0123456789abcdef", provider: "codex", model: hostile, pct: 100, avg_session_tokens: 150, avg_session_cost: 0.4242,
     daily: [{ ...tokenCounts, date: "2026-10-21" }] };
-  const tokens = { days: 7, summary: tokenCounts, by_provider: { codex: tokenCounts }, by_model: [model], pricing: { checked: "2026-11-17", priced_pct: 100 },
+  const tokens = { days: 7, summary: tokenCounts, by_provider: { codex: tokenCounts, claude: { ...tokenCounts, cost: 0.1, sessions: 3 } }, by_model: [model], pricing: { checked: "2026-11-17", priced_pct: 100 },
     since: time - 6 * 86400000, until: time,
+    by_project: Array.from({ length: 12 }, (_, i) => ({ ...tokenCounts, id: `project${i}`, name: i ? `Project ${i}` : hostile, cwd: i === 11 ? null : i ? `D:/work/p${i}` : "D:/work/api", tools: ["codex"], last: time })),
     by_company: [{ ...tokenCounts, company: "OpenAI", models: [{ ...model, sources: ["codex"] }] }],
     daily: [model.daily[0], { date: "2026-10-22", total: 0, turns: 0 }], hourly: [], by_session: [{ ...tokenCounts, id: "abcdef0123456789", provider: "codex", first: time, last: time,
       folder: hostile, title: hostile, cwd: "D:\\work\\api", agents: 2, models: [{ ...tokenCounts, id: model.id, model: hostile }] }] };
   const closed = new Date(Date.now() - 600000).toISOString();
   const recentSessions = [{ key: "codex:019a3c2e", tool: "codex", cli: "codex", label: "Codex", name: hostile, cwd: "D:\\work\\api", id: "019a3c2e",
     started: closed, last_active: closed, closed_at: closed, godmode: false, can_resume: true, reason: null }];
-  const view = () => ({ series: data.report(7), events: data.data.events, snooze_until: data.data.snoozeUntil, budget: data.budgetView(),
+  let comparison = null;
+  const view = () => ({ comparison, comparison_pending: !comparison, series: data.report(7), events: data.data.events, snooze_until: data.data.snoozeUntil, budget: data.budgetView(),
     tokens, battery: batteryView, display: cfg.display, dark: true, recent_sessions: recentSessions,
     diagnostics: { storage: "ok", providers: [{ id: "codex", state: "stale", last_success: future }], network: { state: "setup_required", coverage: "Partial observed traffic" } } });
   const actions = [];
@@ -957,6 +959,38 @@ async function checkInsights() {
     assert.match(costs.warning, /Skipped 1 file.*80 tokens/);
     assert.match(costs.missing, /Google.*Unpriced/);
     assert.doesNotMatch(costs.missing, /\$0\.00/);
+    // The comparison follows the totals, and a project opens its sessions.
+    const details = () => win.webContents.executeJavaScript(`({ change: document.getElementById("costChange").textContent, tools: document.getElementById("toolCosts").textContent,
+      rows: document.querySelectorAll("#projectRows tr").length, first: document.querySelector("#projectRows tr").textContent,
+      more: document.getElementById("projectMore").textContent, before: document.getElementById("projectBefore").textContent })`);
+    const early = await details();
+    assert.match(early.change, /Reading the previous period/);
+    assert.match(early.tools, /Codex\$0\.42.*Claude Code\$0\.10/);
+    assert.ok(early.first.includes(hostile) && early.first.includes("—"));
+    assert.deepEqual([early.rows, early.more], [10, "Show all 12 projects"]);
+    comparison = { available: true, span: "previous 7 days", since: time - 13 * 86400000, until: time - 7 * 86400000, text: hostile, cost: "up 50%",
+      summary: tokenCounts, by_provider: {}, by_project: { project0: { cost: 0.21, priced: true } } };
+    await win.webContents.executeJavaScript(`document.getElementById("projectMore").click(); load()`);
+    const late = await details();
+    assert.deepEqual([late.change, late.rows, late.more, late.before], [hostile, 12, "Show the top 10", "previous 7 days"]);
+    assert.match(late.first, /\$0\.21/);
+    await win.webContents.executeJavaScript(`document.getElementById("projectsCsv").click()`);
+    await wait(80);
+    assert.deepEqual(exports.shift(), ["projects-csv", 7, "all"]);
+    const opened = await win.webContents.executeJavaScript(`(async () => {
+      const end = Date.now() + 4000;
+      const loaded = async () => { while (!state && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10)); };
+      const search = document.getElementById("sessionSearch"), order = document.getElementById("sessionOrder");
+      document.querySelector("#projectRows .project-link").click();
+      await loaded();
+      const found = { tab: activeTab, search: search.value, order: order.value, rows: document.querySelectorAll("#sessionUsageRows .session-title").length };
+      search.value = "";
+      order.value = "last";
+      document.querySelector('[data-tab="tokens"]').click();
+      await loaded();
+      return found;
+    })()`);
+    assert.deepEqual(opened, { tab: "sessions", search: "D:/work/api", order: "cost", rows: 1 }, "found though the session writes the folder with other slashes");
     await win.webContents.executeJavaScript(`document.getElementById('tokenModel').value = '0123456789abcdef'; document.getElementById('tokenModel').dispatchEvent(new Event('change'));`);
     await win.webContents.executeJavaScript(`document.getElementById("costsCsv").click()`);
     await wait(80);

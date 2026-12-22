@@ -3,7 +3,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { claudeConfigDir, codexHome, geminiHome } = require("./paths");
 const { costOf, modelIdentity, PRICES_CHECKED } = require("./pricing");
-const { periodStart } = require("./report-period");
+const { periodStart, previousPeriod } = require("./report-period");
 const fileCache = new Map();
 const MAX_CACHED_ROWS = 20_000;
 let cachedRows = 0;
@@ -303,6 +303,34 @@ function folderName(cwd) {
   return path.win32.basename(path.posix.basename(trimmed)) || trimmed || cwd;
 }
 const finish = (x) => ({ ...x, cost: round(x.cost), priced: x.unpriced === 0 });
+const byCost = (a, b) => b.cost - a.cost || b.total - a.total;
+// The project a session belongs to: its folder. A worktree Claude Code made for a task is part of
+// its repository, and a Windows folder is the same whatever its slashes and letter case.
+function projectOf(cwd) {
+  if (!cwd) return { id: digest("project|"), cwd: null };
+  const root = cwd.replace(/[\\/]\.claude[\\/]worktrees[\\/].*$/, "").replace(/(.)[\\/]+$/, "$1");
+  const windows = /^[a-z]:|^\\\\/i.test(root);
+  return { id: digest(`project|${windows ? root.replace(/\//g, "\\").toLowerCase() : root}`), cwd: root };
+}
+// Totals per project, from the finished sessions, highest cost first.
+function projectBreakdown(sessions) {
+  const projects = new Map();
+  for (const s of sessions) {
+    const { id, cwd } = projectOf(s.cwd);
+    const p = projects.get(id) || { ...empty(), id, name: folderName(cwd), cwd, tools: [], sessions: 0, last: 0 };
+    for (const field of Object.keys(empty())) p[field] += s[field];
+    if (!p.tools.includes(s.provider)) p.tools.push(s.provider);
+    p.sessions++; p.last = Math.max(p.last, s.last);
+    projects.set(id, p);
+  }
+  // Two folders with the same name are told apart by the folder they are in.
+  const named = new Map();
+  for (const p of projects.values()) if (p.name) named.set(p.name.toLowerCase(), (named.get(p.name.toLowerCase()) || 0) + 1);
+  return [...projects.values()].map((p) => {
+    const parent = p.name && named.get(p.name.toLowerCase()) > 1 ? folderName(p.cwd.replace(/[\\/][^\\/]+$/, "")) : null;
+    return finish({ ...p, name: parent ? `${parent}/${p.name}` : p.name });
+  }).sort(byCost);
+}
 function dayKey(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
 // The model determines the price and company. Keep client-specific rows for drill-down
 // and merge the same model across clients here. Never sum percentages or rounded cents.
@@ -321,35 +349,66 @@ function companyBreakdown(models) {
       row[field] += amount;
     }
   }
-  const byCost = (a, b) => b.cost - a.cost || b.total - a.total;
   return [...groups.values()].map(({ models, ...group }) => ({
     ...finish(group), models: [...models.values()].map(finish).sort(byCost),
   })).sort(byCost);
 }
 
-async function scanTokens({ days = 7, enabled = {}, claudeDir = claudeConfigDir, codexDir = codexHome, geminiDir = geminiHome, now = Date.now } = {}) {
-  const nowMs = typeof now === "function" ? now() : now;
-  const numDays = [1, 7, 14, 30].includes(Number(days)) ? Number(days) : 7;
-  const today = new Date(nowMs), since = periodStart(nowMs, numDays);
-  const firstDay = new Date(since);
-  firstDay.setHours(0, 0, 0, 0);
+const PERIODS = [1, 7, 14, 30];
+const folderOf = (value) => typeof value === "function" ? value() : value;
+// Every response between since and until in the enabled tools' logs, each once, with what names its session.
+async function collect(since, until, { enabled, claudeDir, codexDir, geminiDir }) {
   const coverage = { providers: ["claude", "codex"].filter((id) => enabled[id] !== false), skipped_files: 0, truncated: false };
   if (enabled.gemini === true) coverage.providers.push("gemini");
-  const root = (value) => typeof value === "function" ? value() : value;
   // Files are newest first, so the copy in the resumed session is the one kept.
   const seenKeys = new Set(), metas = new Map(), items = [];
   const locations = { claude: [claudeDir, "projects"], codex: [codexDir, "sessions", "archived_sessions"], gemini: [geminiDir, "tmp"] };
   for (const provider of coverage.providers) {
     const [dir, ...folders] = locations[provider];
     for (const folder of folders) {
-      for (const item of await scan(provider, path.join(root(dir), folder), since, nowMs, coverage, metas)) {
+      for (const item of await scan(provider, path.join(folderOf(dir), folder), since, until, coverage, metas)) {
         if (item.key && seenKeys.has(item.key)) continue;
         if (item.key) seenKeys.add(item.key);
         items.push(item);
       }
     }
   }
-  const titles = enabled.codex === false ? new Map() : await codexTitles(root(codexDir));
+  return { items, metas, coverage };
+}
+
+// Claude Code deletes transcripts after 30 days unless its settings say otherwise.
+async function claudeKeepsDays(dir) {
+  const settings = parse(await fs.promises.readFile(path.join(dir, "settings.json"), "utf8").catch(() => ""));
+  return Number.isFinite(settings?.cleanupPeriodDays) ? settings.cleanupPeriodDays : 30;
+}
+// Totals of the period before the one scanTokens reports, per tool and per project. A period whose
+// logs may be gone or could not all be read has no totals: it would make the current one look like a rise.
+async function scanPrevious({ days = 7, enabled = {}, claudeDir = claudeConfigDir, codexDir = codexHome, geminiDir = geminiHome, now = Date.now } = {}) {
+  const numDays = PERIODS.includes(Number(days)) ? Number(days) : 7;
+  const { since, until } = previousPeriod(typeof now === "function" ? now() : now, numDays);
+  const none = (reason) => ({ days: numDays, since, until, available: false, reason });
+  if (numDays > 14 || (enabled.claude !== false && await claudeKeepsDays(folderOf(claudeDir)) < numDays * 2)) return none("history");
+  const { items, metas, coverage } = await collect(since, until, { enabled, claudeDir, codexDir, geminiDir });
+  if (coverage.skipped_files || coverage.truncated) return none("partial");
+  const summary = empty(), tools = {}, projects = {}, sessions = new Set();
+  for (const item of items) {
+    add(summary, item); add(tools[item.provider] ||= empty(), item);
+    add(projects[projectOf(metas.get(item.session)?.cwd).id] ||= empty(), item);
+    sessions.add(item.session);
+  }
+  const each = (rows) => Object.fromEntries(Object.entries(rows).map(([id, row]) => [id, finish(row)]));
+  return { days: numDays, since, until, available: true, reason: null,
+    summary: { ...finish(summary), sessions: sessions.size }, by_provider: each(tools), by_project: each(projects) };
+}
+
+async function scanTokens({ days = 7, enabled = {}, claudeDir = claudeConfigDir, codexDir = codexHome, geminiDir = geminiHome, now = Date.now } = {}) {
+  const nowMs = typeof now === "function" ? now() : now;
+  const numDays = PERIODS.includes(Number(days)) ? Number(days) : 7;
+  const today = new Date(nowMs), since = periodStart(nowMs, numDays);
+  const firstDay = new Date(since);
+  firstDay.setHours(0, 0, 0, 0);
+  const { items, metas, coverage } = await collect(since, nowMs, { enabled, claudeDir, codexDir, geminiDir });
+  const titles = enabled.codex === false ? new Map() : await codexTitles(folderOf(codexDir));
   const summary = empty(), byProvider = Object.fromEntries(coverage.providers.map((p) => [p, empty()])), models = new Map(), sessions = new Map(), daily = new Map();
   const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, label: `${hour}:00`, tokens: 0, turns: 0 }));
   for (const item of items) {
@@ -379,21 +438,24 @@ async function scanTokens({ days = 7, enabled = {}, claudeDir = claudeConfigDir,
   summary.sessions = sessions.size;
   const pricing = { basis: "API list prices", checked: PRICES_CHECKED, unpriced_tokens: summary.unpriced,
     priced_pct: summary.total ? Math.round((summary.total - summary.unpriced) / summary.total * 1000) / 10 : 100 };
+  // Each session with its folder and title (as the tool named it) and what each model used in it.
+  const bySession = [...sessions.values()].map((s) => {
+    const meta = metas.get(s.id) || {};
+    return { ...finish(s), folder: folderName(meta.cwd), cwd: meta.cwd || null,
+      title: meta.title || (meta.codexId && titles.get(meta.codexId)) || null, agents: meta.agents || 0,
+      models: [...s.models.values()].map(finish).sort((a, b) => b.total - a.total) };
+  }).sort((a, b) => b.last - a.last);
+  const used = (id) => bySession.filter((s) => s.provider === id).length;
   return { days: numDays, since, until: nowMs, summary: finish(summary), coverage, pricing,
     by_company: companyBreakdown(models.values()),
-    by_provider: Object.fromEntries(coverage.providers.map((id) => [id, finish(byProvider[id])])),
+    by_provider: Object.fromEntries(coverage.providers.map((id) => [id, { ...finish(byProvider[id]), sessions: used(id) }])),
+    by_project: projectBreakdown(bySession),
     // Cumulative per model: every session that used it, and what an average session spent on it.
     by_model: [...models.values()].map(({ days, sessions: used, ...m }) => ({ ...finish(m), company: modelIdentity(m.provider, m.model).company, cached: m.cache_read,
       pct: summary.total ? Math.round(m.total / summary.total * 100) : 0, sessions: used.size,
       avg_session_tokens: Math.round(m.total / used.size), avg_session_cost: round(m.cost / used.size),
       daily: [...days.values()].map(finish).sort((a, b) => a.date.localeCompare(b.date)) })).sort((a, b) => b.total - a.total),
-    // Each session with its folder and title (as the tool named it) and what each model used in it.
-    by_session: [...sessions.values()].map((s) => {
-      const meta = metas.get(s.id) || {};
-      return { ...finish(s), folder: folderName(meta.cwd), cwd: meta.cwd || null,
-        title: meta.title || (meta.codexId && titles.get(meta.codexId)) || null, agents: meta.agents || 0,
-        models: [...s.models.values()].map(finish).sort((a, b) => b.total - a.total) };
-    }).sort((a, b) => b.last - a.last),
+    by_session: bySession,
     daily: [...daily.values()].map((d) => ({ ...finish(d), cached: d.cache_read })).sort((a, b) => a.date.localeCompare(b.date)), hourly };
 }
 const csvCell = (v) => `"${String(v ?? "").replace(/"/g, '""').replace(/^[=+@-]/, "'$&")}"`;
@@ -402,7 +464,8 @@ const usd = (x) => (Number.isFinite(x.cost) && (x.priced || x.cost > 0)
   ? x.cost.toFixed(9).replace(/(\.\d{4}\d*?)0+$/, "$1") : "");
 const iso = (t) => (Number.isFinite(t) ? new Date(t).toISOString() : "");
 // Exports. A selected model limits every format to that model, and sessions to their use of it.
-function modelExport(tokens, format, selected = "all") {
+// Projects cover every model, with what each cost in the previous period when that is known.
+function modelExport(tokens, format, selected = "all", previous = null) {
   const all = !selected || selected === "all";
   const models = (tokens?.by_model || []).filter((m) => all || m.id === selected);
   const sessions = (tokens?.by_session || []).flatMap((s) => {
@@ -423,6 +486,7 @@ function modelExport(tokens, format, selected = "all") {
     }
     return JSON.stringify({ unit: "observed_tokens", cost_unit: "USD at API list prices; subscription plans are not billed per token", days: tokens?.days,
       since: tokens?.since, until: tokens?.until, coverage: tokens?.coverage, pricing, by_company: companyBreakdown(models), by_model: models,
+      ...(all ? { by_tool: tokens?.by_provider, by_project: (tokens?.by_project || []).map(({ cwd, id, last, ...p }) => ({ ...p, last: iso(last) })) } : {}),
       by_session: sessions.map((s) => ({ ...name(s), agents: s.agents, total: s.total, cost: s.cost, priced: s.priced, models: s.models })) }, null, 2);
   }
   const fields = (m) => [m.turns, m.total, m.input, m.cache_read, m.cache_write, m.output, m.reasoning, usd(m)];
@@ -432,6 +496,10 @@ function modelExport(tokens, format, selected = "all") {
     header = ["company", "model", "sources", "total_tokens", "unpriced_tokens", "api_cost_usd"];
     rows = companyBreakdown(models).flatMap((g) => g.models.map((m) => [g.company, m.model, m.sources.join(" + "), m.total, m.unpriced,
       m.total > m.unpriced ? m.cost.toFixed(9) : ""]));
+  } else if (format === "projects-csv") {
+    const before = (p) => previous?.by_project?.[p.id] || { cost: 0, priced: true };
+    header = ["project", "tools", "sessions", "last_seen", ...head, "previous_api_cost_usd"];
+    rows = (tokens?.by_project || []).map((p) => [p.name, p.tools.join(" + "), p.sessions, iso(p.last), ...fields(p), previous?.available ? usd(before(p)) : ""]);
   } else if (format === "sessions-csv") {
     header = ["provider", "session", "folder", "title", "first_seen", "last_seen", "model", ...head];
     rows = sessions.flatMap((s) => s.models.map((m) => { const n = name(s); return [n.provider, n.session, n.folder, n.title, n.first, n.last, m.model, ...fields(m)]; }));
@@ -444,4 +512,4 @@ function modelExport(tokens, format, selected = "all") {
   }
   return [header.join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\n");
 }
-module.exports = { scanTokens, modelExport, companyBreakdown };
+module.exports = { scanTokens, scanPrevious, modelExport, companyBreakdown };

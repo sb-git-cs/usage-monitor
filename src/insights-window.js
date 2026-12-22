@@ -39,6 +39,7 @@ function providerOn(id) {
 function providersChanged() {
   selection++;
   tokenScans.clear();
+  comparisons.clear();
   if (tokenReports.running) tokenReports.stop();
   if (win && !win.isDestroyed()) win.webContents.send("insights:providers");
 }
@@ -63,107 +64,150 @@ function diagnostic() {
   };
 }
 
+const NAMES = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", grok: "Grok Build", cursor: "Cursor", copilot: "Copilot", windsurf: "Windsurf", kiro: "Kiro", amp: "Amp", opencode: "OpenCode", qwen: "Qwen Code", kimi: "Kimi Code", x_subscription: "X Subscription" };
+const number = (n) => (Number(n) || 0).toLocaleString();
+const plural = (n, label) => `${number(n)} ${label}${n === 1 ? "" : "s"}`;
+// Cost at API list prices; "—" when nothing in the row has a published price, * when part of it has none.
+function usd(x) {
+  if (!x || !Number.isFinite(x.cost) || !(x.priced || x.cost > 0)) return "—";
+  const text = x.cost < 0.01 && x.cost > 0 ? "<$0.01" : `$${x.cost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return x.priced === false ? `${text}*` : text;
+}
+
+function changeText(now, before) {
+  if (!(before > 0) || !Number.isFinite(now)) return null;
+  const pct = Math.round((now - before) / before * 100);
+  if (pct > 999) return "up more than 10 times";
+  return pct === 0 ? "unchanged" : pct > 0 ? `up ${pct}%` : `down ${-pct}%`;
+}
+// The period against the one before it, in words for the page and the report. previous: scanPrevious's result.
+function compare(tokens, previous) {
+  if (!tokens?.summary || !previous) return null;
+  const span = previous.days === 1 ? "previous 24 hours" : `previous ${previous.days} days`;
+  if (!previous.available) {
+    return { available: false, span, text: previous.reason === "history"
+      ? `Not compared with the ${span}: tools delete old logs, so that period may be incomplete.`
+      : `Not compared with the ${span}: some of its logs could not be read.` };
+  }
+  const before = previous.summary, cost = changeText(tokens.summary.cost, before.cost), total = changeText(tokens.summary.total, before.total);
+  const text = !before.total ? `No usage recorded in the ${span}.`
+    : cost ? `${cost[0].toUpperCase()}${cost.slice(1)} from ${usd(before)} in the ${span}.`
+    : `Tokens ${total} from the ${span}.`;
+  return { available: true, span, since: previous.since, until: previous.until, text, cost, total,
+    summary: before, by_provider: previous.by_provider, by_project: previous.by_project };
+}
+
 function generateReport(v) {
   const md = (value) => String(value ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))
     .replace(/[\\`*_{}\[\]()|]/g, "\\$&").replace(/[\r\n]/g, " ");
-  const NAMES = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", grok: "Grok Build", cursor: "Cursor", copilot: "Copilot", windsurf: "Windsurf", kiro: "Kiro", amp: "Amp", opencode: "OpenCode", qwen: "Qwen Code", kimi: "Kimi Code", x_subscription: "X Subscription" };
   const STATUS = { exhausted: "Used up", critical: "Runs out", elevated: "Watch", sustainable: "On pace", cooling: "Falling", idle: "Idle" };
   const gb = (n) => `${((Number(n) || 0) / 1e9).toFixed(2)} GB`;
-  // Cost at API list prices; "—" when nothing in the row has a published price.
-  const usd = (x) => (x && Number.isFinite(x.cost) && (x.priced || x.cost > 0) ? `${x.cost < 0.01 && x.cost > 0 ? "<$0.01" : `$${x.cost.toFixed(2)}`}${x.priced === false ? "*" : ""}` : "—");
   const when = (t) => (Number.isFinite(t) ? new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—");
+  const day = (t) => new Date(t).toLocaleDateString(undefined, { dateStyle: "medium" });
+  const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+  const until = (first, last) => (sameDay(first, last) ? new Date(last).toLocaleTimeString(undefined, { timeStyle: "short" }) : when(last));
+  const tool = (id) => md(NAMES[id] || id);
   const health = Number.isFinite(v.health?.score) ? `${v.health.label} (${v.health.score}/100)` : "No current readings";
+  const sm = v.tokens?.summary?.total ? v.tokens.summary : null;
+  const compared = v.comparison?.available ? v.comparison : null;
+  const share = (x) => (sm.cost > 0 && x.cost > 0 ? `${(x.cost / sm.cost * 100).toFixed(1)}%` : "—");
+  const before = (rows, id) => (compared ? ` ${usd(rows?.[id] || { cost: 0, priced: true })} |` : "");
+  const extra = compared ? [` ${compared.span[0].toUpperCase()}${compared.span.slice(1)} |`, "---:|"] : ["", ""];
+  const projects = sm ? v.tokens.by_project || [] : [];
+  const projectName = (p) => md(p.name || "No folder recorded");
+  const add = (rows) => rows.reduce((x, r) => ({ cost: x.cost + (r.cost || 0), total: x.total + r.total, sessions: x.sessions + (r.sessions || 0), priced: x.priced && r.priced !== false }),
+    { cost: 0, total: 0, sessions: 0, priced: true });
   const lines = [
     "# Usage Monitor report",
     `Generated: ${new Date().toLocaleString()}`,
-    `Period: ${v.days || 7} ${v.days === 1 ? "day" : "days"} | Quota health: ${health}`,
+    `Period: ${v.days || 7} ${v.days === 1 ? "day" : "days"}${sm && v.tokens.since ? `, ${day(v.tokens.since)} – ${day(v.tokens.until)}` : ""} | Quota health: ${health}`,
     "",
     "## Summary",
+    ...(sm ? [`- **API-equivalent cost**: ${usd(sm)} over ${plural(sm.sessions || 0, "session")}, at list prices`] : []),
+    ...(sm && v.comparison ? [`- **Change**: ${v.comparison.text}`] : []),
+    ...(projects.length ? [`- **Largest project**: ${projectName(projects[0])}, ${usd(projects[0])}${projects[0].cost > 0 ? ` (${share(projects[0])} of the cost)` : ""}`] : []),
+    `- **Tokens**: ${number(v.tokens?.summary?.total)} (${v.tokens?.summary?.cache_efficiency_pct || 0}% of prompt tokens read from cache)`,
     `- **Quota health**: ${health}`,
     `- **Windows recorded**: ${v.series?.length || 0}`,
-    `- **Tokens**: ${v.tokens?.summary?.total ? v.tokens.summary.total.toLocaleString() : "0"} (${v.tokens?.summary?.cache_efficiency_pct || 0}% of prompt tokens read from cache)`,
-    ...(v.tokens?.summary?.total ? [`- **API-equivalent cost**: ${usd(v.tokens.summary)} over ${(v.tokens.summary.sessions || 0).toLocaleString()} session${v.tokens.summary.sessions === 1 ? "" : "s"}, at list prices`] : []),
     `- **Network this cycle**: ${v.budget?.used ? gb(v.budget.used) : "0 GB"} / ${v.budget?.limit ? gb(v.budget.limit) : "No limit set"}`,
-    "",
-    "## Recommendations",
   ];
-  for (const rec of v.health?.recommendations || []) {
-    lines.push(`- **${md(rec.title)}**: ${md(rec.body)}`);
-  }
-  lines.push("", "## Pace and runway", "| Plan and window | Used | Current pace | Safe pace | Resets in | Status |", "|---|---|---|---|---|---|");
-  for (const w of v.burn || []) {
-    lines.push(`| ${md(NAMES[w.provider] || w.provider)} (${md(w.label)}) | ${shownPct(w.used)}% | ${w.burn_rate}%/h | ${w.safe_rate != null ? `${w.safe_rate}%/h` : "—"} | ${w.hours_to_reset != null ? `${w.hours_to_reset}h` : "—"} | ${md(STATUS[w.status] || w.status)} |`);
-  }
   if (v.tokens?.coverage?.truncated || v.tokens?.coverage?.skipped_files) {
     lines.push("", "**Partial cost estimate.** Some local usage records could not be included.");
   }
-  if (v.tokens?.summary?.total) {
-    const sm = v.tokens.summary;
-    const groups = v.tokens.by_company || tokens.companyBreakdown(v.tokens.by_model || []);
-    lines.push("", "## Estimated API cost by company", "USD at list prices for observed tokens. Subscription fees, tools and credits are excluded.",
-      "", "| Company | Model | Tokens | Unpriced tokens | API cost |", "|---|---|---:|---:|---:|");
-    for (const g of groups) {
-      lines.push(`| **${md(g.company)}** | **Subtotal** | **${g.total.toLocaleString()}** | ${g.unpriced.toLocaleString()} | **${usd(g)}** |`);
-      for (const m of g.models) lines.push(`| ${md(g.company)} | ${md(m.model)} | ${m.total.toLocaleString()} | ${m.unpriced.toLocaleString()} | ${usd(m)} |`);
+  lines.push("", "## Recommendations");
+  for (const rec of v.health?.recommendations || []) lines.push(`- **${md(rec.title)}**: ${md(rec.body)}`);
+
+  if (projects.length) {
+    const SHOWN = 15, rest = projects.slice(SHOWN);
+    lines.push("", "## Cost by project", "A project is the folder a session ran in.", "",
+      `| Project | Tools | Sessions | Tokens | API cost | Share |${extra[0]}`, `|---|---|---:|---:|---:|---:|${extra[1]}`);
+    for (const p of projects.slice(0, SHOWN)) {
+      lines.push(`| ${projectName(p)} | ${p.tools.map(tool).join(", ")} | ${number(p.sessions)} | ${number(p.total)} | ${usd(p)} | ${share(p)} |${before(compared?.by_project, p.id)}`);
     }
-    lines.push(`| **All companies** | | **${sm.total.toLocaleString()}** | ${sm.unpriced.toLocaleString()} | **${usd(sm)}** |`);
-    lines.push(
-      "",
-      "## Tokens",
-      `- **Total**: ${sm.total.toLocaleString()}`,
-      `- **Uncached input**: ${sm.input.toLocaleString()}`,
-      `- **Read from cache**: ${sm.cache_read.toLocaleString()} (${sm.cache_efficiency_pct}% of prompt tokens)`,
-      `- **Written to cache**: ${sm.cache_write.toLocaleString()}`,
-      `- **Output**: ${sm.output.toLocaleString()} (reasoning ${sm.reasoning.toLocaleString()})`,
-      `- **Model responses**: ${sm.turns.toLocaleString()} (${sm.avg_turn_tokens.toLocaleString()} tokens each on average)`,
-      `- **Sessions**: ${(sm.sessions || 0).toLocaleString()}`,
-      `- **API-equivalent cost**: ${usd(sm)} at pay-as-you-go list prices (subscription plans are not billed per token)` +
-        (sm.unpriced ? `; ${sm.unpriced.toLocaleString()} tokens from models without a published price are not included` : "")
-    );
-  }
-  lines.push(
-    "",
-    "## Network budget",
-    `- **Recorded this cycle**: ${v.budget?.used ? gb(v.budget.used) : "0 GB"}`,
-    `- **Cycle**: ${v.budget?.start ? new Date(v.budget.start).toLocaleDateString() : "—"} to ${v.budget?.end ? new Date(v.budget.end).toLocaleDateString() : "—"}`
-  );
-  lines.push("", "## Model usage", "Observed local transcript tokens. Output includes reasoning and totals count cached input once.",
-    "| Provider / model | Total | Uncached input | Cache read | Cache write | Output | Reasoning subset | API cost |", "|---|---:|---:|---:|---:|---:|---:|---:|");
-  for (const m of v.tokens?.by_model || []) {
-    lines.push(`| ${md(NAMES[m.provider] || m.provider)} / ${md(m.model)} | ${m.total} | ${m.input} | ${m.cache_read} | ${m.cache_write} | ${m.output} | ${m.reasoning} | ${usd(m)} |`);
-  }
-  for (const m of v.tokens?.by_model || []) lines.push("", `Daily trend for ${md(m.model)}:`, ...(m.daily || []).map((d) => `- ${md(d.date)}: ${d.total} recorded tokens, ${usd(d)}`), "");
-  // Cumulative over the period: how many sessions used each model and what they spent on it.
-  const models = v.tokens?.by_model || [];
-  if (models.length) {
-    lines.push("", "## Models across sessions", "| Provider / model | Sessions | Responses | Tokens | Share | API cost | Tokens per session | Cost per session |", "|---|---:|---:|---:|---:|---:|---:|---:|");
-    for (const m of models) {
-      lines.push(`| ${md(NAMES[m.provider] || m.provider)} / ${md(m.model)} | ${m.sessions ?? "—"} | ${m.turns.toLocaleString()} | ${m.total.toLocaleString()} | ${m.pct}% | ${usd(m)} | ` +
-        `${(m.avg_session_tokens ?? 0).toLocaleString()} | ${usd({ cost: m.avg_session_cost, priced: m.priced })} |`);
+    if (rest.length) {
+      const r = add(rest);
+      const earlier = compared && add(rest.map((p) => ({ total: 0, ...(compared.by_project[p.id] || { cost: 0, priced: true }) })));
+      lines.push(`| *${plural(rest.length, "other project")}* | | ${number(r.sessions)} | ${number(r.total)} | ${usd(r)} | ${share(r)} |${compared ? ` ${usd(earlier)} |` : ""}`);
     }
-    const sm = v.tokens.summary;
-    lines.push(`| **All models** | **${(sm.sessions || 0).toLocaleString()}** | **${sm.turns.toLocaleString()}** | **${sm.total.toLocaleString()}** | 100% | **${usd(sm)}** | | |`);
   }
-  // Each session, newest first, with what each model used in it.
-  const sessions = v.tokens?.by_session || [];
+  const tools = sm ? Object.entries(v.tokens.by_provider || {}).filter(([, t]) => t.total).sort(([, a], [, b]) => b.cost - a.cost || b.total - a.total) : [];
+  if (tools.length) {
+    lines.push("", "## Cost by tool", `| Tool | Sessions | Tokens | API cost | Share |${extra[0]}`, `|---|---:|---:|---:|---:|${extra[1]}`);
+    for (const [id, t] of tools) lines.push(`| ${tool(id)} | ${number(t.sessions)} | ${number(t.total)} | ${usd(t)} | ${share(t)} |${before(compared?.by_provider, id)}`);
+  }
+  const sessions = sm ? [...(v.tokens.by_session || [])].sort((a, b) => b.cost - a.cost || b.total - a.total) : [];
   if (sessions.length) {
-    const SHOWN = 50;
-    lines.push("", "## Sessions by model", `Sessions are named by their folder and the title the tool gave them${sessions.length > SHOWN ? `; the newest ${SHOWN} of ${sessions.length} are listed (the session CSV export has them all)` : ""}.`,
-      "| Session | Folder | Active | Model | Responses | Tokens | API cost |", "|---|---|---|---|---:|---:|---:|");
+    const SHOWN = 20, rest = sessions.slice(SHOWN);
+    lines.push("", "## Most expensive sessions", "Sessions are named by the title the tool gave them." + (rest.length ? " The session CSV export has them all." : ""), "",
+      "| Session | Folder | Active | Models | Tokens | API cost |", "|---|---|---|---|---:|---:|");
     for (const s of sessions.slice(0, SHOWN)) {
-      const name = `${md(NAMES[s.provider] || s.provider)} · ${md(s.title || `session ${String(s.id).slice(0, 8)}`)}${s.agents ? ` (+${s.agents} sub-agent${s.agents === 1 ? "" : "s"})` : ""}`;
-      (s.models || []).forEach((m, i) => {
-        lines.push(i === 0 ? `| ${name} | ${md(s.folder || "—")} | ${md(when(s.first))} – ${md(when(s.last))} | ${md(m.model)} | ${m.turns.toLocaleString()} | ${m.total.toLocaleString()} | ${usd(m)} |`
-          : `| | | | ${md(m.model)} | ${m.turns.toLocaleString()} | ${m.total.toLocaleString()} | ${usd(m)} |`);
-      });
-      if ((s.models || []).length > 1) lines.push(`| | | | *Session total* | ${s.turns.toLocaleString()} | ${s.total.toLocaleString()} | ${usd(s)} |`);
+      const name = `${tool(s.provider)} · ${md(s.title || `session ${String(s.id).slice(0, 8)}`)}${s.agents ? ` (+${plural(s.agents, "sub-agent")})` : ""}`;
+      const models = [...(s.models || [])].sort((a, b) => b.cost - a.cost || b.total - a.total);
+      const used = models.length === 1 ? md(models[0].model)
+        : models.slice(0, 3).map((m) => `${md(m.model)} ${usd(m)}`).join(", ") + (models.length > 3 ? `, ${models.length - 3} more` : "");
+      lines.push(`| ${name} | ${md(s.folder || "—")} | ${md(when(s.first))} – ${md(until(s.first, s.last))} | ${used} | ${number(s.total)} | ${usd(s)} |`);
     }
+    if (rest.length) { const r = add(rest); lines.push(`| *${plural(rest.length, "other session")}* | | | | ${number(r.total)} | ${usd(r)} |`); }
+  }
+  if (sm) {
+    const models = v.tokens.by_model || [];
+    const row = (label, by, used, x, b = "") => `| ${b}${label}${b} | ${by} | ${used} | ${[x.turns, x.input, x.cache_read, x.cache_write, x.output, x.total].map((n) => b + number(n) + b).join(" | ")} | ${b}${usd(x)}${b} |`;
+    lines.push("", "## Models", "Each company's total, then its models by tool. Input excludes cached tokens; output includes reasoning.", "",
+      "| Model | Tool | Sessions | Responses | Input | Cache read | Cache write | Output | Total | API cost |", "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+    const companyOf = (m) => m.company || tokens.companyBreakdown([m])[0].company;
+    for (const g of v.tokens.by_company || tokens.companyBreakdown(models)) {
+      lines.push(row(md(g.company), "", "", g, "**"));
+      for (const m of models.filter((x) => companyOf(x) === g.company).sort((a, b) => b.cost - a.cost || b.total - a.total)) {
+        lines.push(row(md(m.model), tool(m.provider), m.sessions == null ? "—" : number(m.sessions), m));
+      }
+    }
+    lines.push(row("All models", "", `**${number(sm.sessions)}**`, sm, "**"));
+    if (v.tokens.daily?.length) {
+      lines.push("", "## Daily usage", "| Date | Responses | Tokens | API cost |", "|---|---:|---:|---:|");
+      for (const d of v.tokens.daily) lines.push(`| ${md(d.date)} | ${number(d.turns)} | ${number(d.total)} | ${d.total ? usd(d) : "—"} |`);
+    }
+    lines.push("", "## Tokens",
+      `- **Total**: ${number(sm.total)}`,
+      `- **Uncached input**: ${number(sm.input)}`,
+      `- **Read from cache**: ${number(sm.cache_read)} (${sm.cache_efficiency_pct}% of prompt tokens)`,
+      `- **Written to cache**: ${number(sm.cache_write)}`,
+      `- **Output**: ${number(sm.output)} (reasoning ${number(sm.reasoning)})`,
+      `- **Model responses**: ${number(sm.turns)} (${number(sm.avg_turn_tokens)} tokens each on average)`,
+      ...(sm.unpriced ? [`- **Without a published price**: ${number(sm.unpriced)}, not included in the cost`] : []));
   }
   if (v.tokens?.pricing) {
     lines.push("", `Costs are what the tokens would cost at the providers' pay-as-you-go API list prices (checked ${md(v.tokens.pricing.checked)}), ` +
       "including cache reads and writes, long-prompt rates and fast mode where the transcripts record them; Codex cache writes are priced at the shortest retention. " +
-      "Subscription plans are not billed per token. * marks a row with tokens from a model without a published price.");
+      "Subscription plans are not billed per token. * marks a cost that leaves out tokens from a model without a published price." +
+      (compared ? ` The ${compared.span} are counted up to the same time of day.` : ""));
   }
+  lines.push("", "## Pace and runway", "| Plan and window | Used | Current pace | Safe pace | Resets in | Status |", "|---|---|---|---|---|---|");
+  for (const w of v.burn || []) {
+    lines.push(`| ${tool(w.provider)} (${md(w.label)}) | ${shownPct(w.used)}% | ${w.burn_rate}%/h | ${w.safe_rate != null ? `${w.safe_rate}%/h` : "—"} | ${w.hours_to_reset != null ? `${w.hours_to_reset}h` : "—"} | ${md(STATUS[w.status] || w.status)} |`);
+  }
+  lines.push("", "## Network budget",
+    `- **Recorded this cycle**: ${v.budget?.used ? gb(v.budget.used) : "0 GB"}`,
+    `- **Cycle**: ${v.budget?.start ? new Date(v.budget.start).toLocaleDateString() : "—"} to ${v.budget?.end ? new Date(v.budget.end).toLocaleDateString() : "—"}`);
   if (v.battery) {
     const r = v.battery.latest;
     lines.push("", "## Battery", `- Current: ${r?.percent ?? "Unknown"}% · ${require("./battery-model").label(r)}`,
@@ -171,7 +215,6 @@ function generateReport(v) {
   }
   return lines.join("\n");
 }
-
 // The window refreshes every 10 seconds; transcripts are rescanned at most every 30 seconds per
 // period, and a scan already running is shared instead of started again.
 const TOKENS_TTL_MS = 30_000;
@@ -179,11 +222,12 @@ const tokenScans = new Map();
 // The same resolved scan is shared for 30 seconds. Identify it without retaining old results.
 const revisions = new WeakMap();
 let revision = 0;
+const tokenTools = () => ({ claude: providerOn("claude"), codex: providerOn("codex"), gemini: providerOn("gemini") });
 async function tokensFor(days) {
   // A switch during a slow scan invalidates the result for views and exports alike.
   for (;;) {
     const version = selection;
-    const enabled = { claude: providerOn("claude"), codex: providerOn("codex"), gemini: providerOn("gemini") };
+    const enabled = tokenTools();
     const key = JSON.stringify([days, enabled]);
     let cached = tokenScans.get(key);
     if (!cached || Date.now() - cached.at >= TOKENS_TTL_MS) {
@@ -195,6 +239,22 @@ async function tokensFor(days) {
     const result = await cached.result;
     if (version === selection) return result;
   }
+}
+
+// The period before reads as many days again, which can take several times as long. It is started
+// once the current period has been read, the page shows it when it is ready, and it is kept longer.
+const COMPARISON_TTL_MS = 600_000;
+const comparisons = new Map();
+function previousFor(days) {
+  const enabled = tokenTools(), key = JSON.stringify([days, enabled]);
+  let entry = comparisons.get(key);
+  if (!entry) comparisons.set(key, entry = { at: -Infinity, data: null, running: null });
+  if (!entry.running && Date.now() - entry.at >= COMPARISON_TTL_MS) {
+    entry.running = tokenReports.call("scanPrevious", { days, enabled }).catch(() => null).then((data) => {
+      Object.assign(entry, { at: Date.now(), data: data || entry.data, running: null });
+    });
+  }
+  return entry;
 }
 
 // Closed sessions the panel offered to reopen, reduced to the fields the page shows.
@@ -229,6 +289,13 @@ async function view(days, tab = null, previous = null) {
   // Skip shipping a large unchanged table on the ten-second automatic refresh.
   const table = tab === "tokens" || tab === "sessions";
   if (table && tokens && !revisions.has(tokens)) revisions.set(tokens, ++revision);
+  const earlier = needs("tokens", "overview") && tokens?.summary ? previousFor(days) : null;
+  // The report waits for the comparison; a page asks again until it is there.
+  if (!tab && earlier?.running) {
+    const version = selection;
+    await earlier.running;
+    if (version !== selection) return view(days);
+  }
   const tokenRevision = table && tokens ? `${tab}:${days}:${revisions.get(tokens)}` : null;
   const tokensUnchanged = !!tokenRevision && tokenRevision === previous;
   // Six hours at five-minute intervals plus a boundary reading and the live update.
@@ -281,10 +348,12 @@ async function view(days, tab = null, previous = null) {
     burn: needs("overview", "burn") ? burn : [],
     health,
     tokenRevision, tokensUnchanged,
+    comparison: compare(tokens, earlier?.data),
+    comparison_pending: !!earlier?.running && !earlier.data,
     tokens: tokensUnchanged ? null : !tab || !tokens ? tokens : tab === "usage" ? { hourly: tokens.hourly }
       : tab === "overview" ? { summary: tokens.summary }
       : tab === "sessions" ? { by_session: tokens.by_session, summary: tokens.summary, pricing: tokens.pricing }
-      : { by_model: tokens.by_model, by_company: tokens.by_company, pricing: tokens.pricing, since: tokens.since, until: tokens.until,
+      : { by_model: tokens.by_model, by_company: tokens.by_company, by_provider: tokens.by_provider, by_project: tokens.by_project, pricing: tokens.pricing, since: tokens.since, until: tokens.until,
         summary: tokens.summary, daily: tokens.daily, coverage: tokens.coverage },
     active_sessions: activeSessions,
     recent_sessions: needs("sessions") ? recentSessions() : [],
@@ -295,6 +364,7 @@ function init(context) {
   ctx = context;
   selection++;
   tokenScans.clear();
+  comparisons.clear();
   const own = (e) => win && !win.isDestroyed() && e.sender === win.webContents;
   ipcMain.handle("insights:get", (e, days, tab, previous) => own(e) ? view(days, tab, previous) : null);
   ipcMain.handle("insights:action", async (e, action, value) => {
@@ -311,6 +381,7 @@ function init(context) {
       if (ctx.save() === false) return { error: "Could not save display settings. Check available space and folder permissions." };
     } else if (action === "retry") {
       for (const [key, scan] of tokenScans) if (Number.isFinite(scan.at)) tokenScans.delete(key);
+      for (const [key, scan] of comparisons) if (!scan.running) comparisons.delete(key);
       if (ctx.refresh) ctx.refresh();
     } else if (action === "network") {
       if (ctx.openNetwork) ctx.openNetwork();
@@ -325,7 +396,7 @@ function init(context) {
   });
 
   ipcMain.handle("insights:export", async (e, format, days, model) => {
-    if (!own(e) || !["csv", "json", "diagnostics", "report", "battery-csv", "models-csv", "models-daily-csv", "models-json", "sessions-csv", "costs-csv"].includes(format)) return null;
+    if (!own(e) || !["csv", "json", "diagnostics", "report", "battery-csv", "models-csv", "models-daily-csv", "models-json", "sessions-csv", "costs-csv", "projects-csv"].includes(format)) return null;
     if (model != null && model !== "all" && !/^[a-f0-9]{16}$/.test(model)) return { error: "Select a valid model." };
     const ext = format === "csv" || format.endsWith("-csv") ? "csv" : format === "report" ? "md" : "json";
     const result = await dialog.showSaveDialog(win, {
@@ -336,10 +407,12 @@ function init(context) {
     try {
       let content;
       if (format === "diagnostics") content = JSON.stringify(diagnostic(), null, 2);
-      else if (format.startsWith("models-") || format === "sessions-csv" || format === "costs-csv") {
+      else if (format.startsWith("models-") || ["sessions-csv", "costs-csv", "projects-csv"].includes(format)) {
         const data = await tokensFor([1, 7, 14, 30].includes(days) ? days : 7);
         if (!data) return { error: "Could not read token usage. Refresh and try again." };
-        content = modelExport(data, format, model);
+        const earlier = format === "projects-csv" ? previousFor(data.days) : null;
+        await earlier?.running;
+        content = modelExport(data, format, model, earlier?.data);
       }
       else if (format === "report") content = generateReport(await view(days));
       else if (format === "battery-csv") content = ctx.battery.csv(days);

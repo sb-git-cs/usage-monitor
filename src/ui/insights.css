@@ -1281,6 +1281,17 @@ button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 
 .cost-volume { color: var(--muted); font-size: 12px; }
 .cost-model strong { text-align: right; }
 .cost-section .fine { margin: 4px 0 0; }
+.cost-change { margin: 6px 0 0; color: var(--text-secondary); font-size: 13px; }
+.tool-costs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 20px; margin: 0 0 12px; font-size: 13px; }
+.tool-costs[hidden] { display: none; }
+.tool-costs h3 { margin: 0; font-size: 13px; }
+.tool-cost { display: flex; align-items: baseline; gap: 7px; }
+.project-table .data-table { font-variant-numeric: tabular-nums; }
+.project-table :is(td, th):not(:first-child):not(.empty-cell) { text-align: right; white-space: nowrap; }
+.project-table td:first-child { min-width: 140px; overflow-wrap: anywhere; }
+.project-table td:nth-child(2) { color: var(--accent); font-weight: 650; }
+.project-link { padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-weight: 650; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.project-link:hover { text-decoration: underline; }
 #modelUsageRows td:first-child, #sessionUsageRows td { white-space: normal; overflow-wrap: anywhere; }
 #recentSessionRows td { white-space: normal; overflow-wrap: anywhere; }
 #recentSessionRows .btn { padding: 3px 10px; }

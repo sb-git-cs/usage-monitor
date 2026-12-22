@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.22.0 — 2026-12-22
+
+- **See what each project costs.** **Insights → Models** lists the cost, share, sessions and tokens of every folder you worked in, highest cost first. Select a project to see its sessions. A Claude Code worktree counts toward its repository. **Project CSV** exports the list.
+- **Compare with the period before.** Insights and the report say how much the cost rose or fell, and what each project cost before. The earlier period ends at the same time of day, so an unfinished day is not compared with a full one. It is read after the totals are shown. There is no comparison for 30 days, or when logs may have been deleted or could not be read.
+- **Cost by tool.** When more than one tool was used, its cost and share are shown under the companies.
+- **A shorter report.** It now starts with the total, the change and the largest project, followed by cost by project, cost by tool and the 20 most expensive sessions instead of the newest 50. Each model is listed once, and one daily table replaces the list of days under every model. The CSV exports keep the full detail.
+
 ## 1.21.0 — 2026-12-22
 
 - **Opus 5.6 and Sonnet 5.6 have a price.** Their tokens counted as unpriced, so cost totals left them out. Prices were also added for Gemini 3.8 Flash, Gemini 3 Flash Preview and the Gemini 4 models, for Grok 4.7 prompts of 200,000 tokens or more, and for the Gemini Flash prices that start on 1 January 2027. The table was checked against the providers' pages on 2026-12-22.

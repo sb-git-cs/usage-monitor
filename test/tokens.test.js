@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { scanTokens, modelExport } = require("../src/tokens");
+const { scanTokens, scanPrevious, modelExport } = require("../src/tokens");
 
 test("a large session keeps usage on both sides of huge tool results including a split field", async (t) => {
   const f = fixture(t), now = Date.now(), file = path.join(f.claudeDir, "projects", "big.jsonl");
@@ -176,6 +176,77 @@ test("a workflow's agents count toward the session that ran it, and its journal 
   assert.equal(r.by_session.length, 1);
   assert.equal(r.by_session[0].agents, 3);
   assert.equal(r.summary.unpriced, 0);
+});
+
+// One Claude session per [id, folder, time, input tokens]; Opus 5.5 input is $4 per million.
+function claudeSessions(f, rows) {
+  const project = path.join(f.claudeDir, "projects", "p");
+  fs.mkdirSync(project, { recursive: true });
+  for (const [id, cwd, t, input] of rows) {
+    const file = path.join(project, `${id}.jsonl`);
+    fs.writeFileSync(file, JSON.stringify({ type: "assistant", timestamp: new Date(t).toISOString(), ...(cwd ? { cwd } : {}),
+      message: { id, model: "claude-opus-5-5", usage: { input_tokens: input, output_tokens: 0 } } }));
+    fs.utimesSync(file, new Date(t), new Date(t));
+  }
+}
+
+test("projects group sessions by folder whatever its spelling, include worktrees and add up to the total", async (t) => {
+  const f = fixture(t), now = Date.now(), at = now - 60_000;
+  claudeSessions(f, [
+    ["a", "D:\\work\\Shop", at, 1_000_000], ["b", "d:/work/shop/", at, 1_000_000],
+    ["c", "D:\\work\\Shop\\.claude\\worktrees\\fix-1", at, 1_000_000],
+    ["d", "D:\\old\\shop", at, 2_000_000], ["e", "/home/u/api", at, 500_000], ["f", "/home/u/API", at, 400_000],
+    ["g", null, at, 100_000], ["h", "D:\\", at, 50_000],
+  ]);
+  const r = await scanTokens({ ...f, now });
+  assert.deepEqual(r.by_project.slice(0, 2).map((p) => [p.name.toLowerCase(), p.sessions, p.total, p.cost]),
+    [["work/shop", 3, 3_000_000, 12], ["old/shop", 1, 2_000_000, 8]]);
+  assert.deepEqual(r.by_project.slice(2).map((p) => [p.name, p.sessions, p.total, p.cost]),
+    [["u/api", 1, 500_000, 2], ["u/API", 1, 400_000, 1.6], [null, 1, 100_000, 0.4], ["D:", 1, 50_000, 0.2]],
+    "folders on Linux differ by letter case, on Windows they do not");
+  assert.equal(r.by_project.reduce((n, p) => n + p.total, 0), r.summary.total);
+  assert.deepEqual([r.by_provider.claude.sessions, r.by_provider.codex.sessions], [8, 0]);
+  const csv = modelExport(r, "projects-csv").split("\n");
+  assert.equal(csv.length, 7);
+  assert.match(csv[1], /^"work\/shop","claude","3",.*"12\.0000",""$/i, "no earlier period, no earlier cost");
+  const shared = csv.join() + JSON.stringify(JSON.parse(modelExport(r, "models-json")).by_project);
+  assert.doesNotMatch(shared, /D:\\|home/, "exports name the folder, not its path");
+});
+
+test("the previous period ends at the same time of day and is matched by tool and project", async (t) => {
+  const f = fixture(t), now = new Date(2026, 9, 20, 15, 0).getTime();
+  const at = (day, hour) => new Date(2026, 9, day, hour).getTime();
+  claudeSessions(f, [
+    ["now", "D:\\work\\shop", at(20, 9), 3_000_000], ["first", "D:\\work\\shop", at(14, 0), 1_000_000],
+    ["later", "D:\\work\\shop", at(13, 16), 7_000_000], ["before", "D:/work/shop", at(13, 14), 1_000_000],
+    ["start", "D:\\work\\api", at(7, 0), 500_000], ["older", "D:\\work\\api", at(6, 23), 9_000_000],
+  ]);
+  const current = await scanTokens({ ...f, days: 7, now }), p = await scanPrevious({ ...f, days: 7, now });
+  assert.equal(current.summary.total, 4_000_000);
+  assert.deepEqual([p.available, p.since, p.until], [true, at(7, 0), at(13, 15)]);
+  assert.deepEqual([p.summary.total, p.summary.sessions, p.summary.cost], [1_500_000, 2, 6], "the rest of the 13th has no counterpart today yet");
+  assert.equal(p.by_provider.claude.cost, 6);
+  assert.equal(p.by_project[current.by_project[0].id].cost, 4, "the same folder, though it was written differently");
+  assert.match(modelExport(current, "projects-csv", "all", p).split("\n")[1], /"16\.0000","4\.0000"$/);
+  const day = await scanPrevious({ ...f, days: 1, now });
+  assert.deepEqual([day.since, day.until], [now - 2 * 86400000, now - 86400000]);
+});
+
+test("a previous period whose logs are gone or unreadable is not compared", async (t) => {
+  const f = fixture(t), now = Date.now();
+  const previous = (days, extra) => scanPrevious({ ...f, days, now, ...extra });
+  claudeSessions(f, [["a", "D:\\work", now - 9 * 86400000, 1000]]);
+  assert.equal((await previous(14)).available, true, "28 days are within Claude Code's 30");
+  assert.equal((await previous(30)).reason, "history");
+  const settings = path.join(f.claudeDir, "settings.json");
+  fs.writeFileSync(settings, JSON.stringify({ cleanupPeriodDays: 10 }));
+  assert.equal((await previous(7)).reason, "history", "it was told to delete sooner");
+  assert.equal((await previous(1)).available, true);
+  assert.equal((await previous(7, { enabled: { claude: false } })).available, true, "a tool that is off does not matter");
+  fs.writeFileSync(settings, "not json");
+  assert.equal((await previous(7)).available, true);
+  fs.writeFileSync(path.join(f.claudeDir, "projects", "p", "huge.jsonl"), "{" + "x".repeat(9 * 1024 * 1024) + '"usage"}');
+  assert.equal((await previous(7)).reason, "partial");
 });
 
 test("tokens of a model without a list price are counted but not priced", async (t) => {

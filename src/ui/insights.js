@@ -26,6 +26,9 @@ let plot = null;
 let hoverPoint = null;
 let sessionPage = 0;
 const PAGE_SIZE = 25;
+let allProjects = false;
+let shownCosts = null;
+const TOP_PROJECTS = 10;
 const clockTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const sessionTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -429,7 +432,7 @@ function renderSummary(s) {
 
   const tokenSummary = s.tokens?.summary;
   const tokenFormatted = tokenSummary?.total ? formatTokens(tokenSummary.total) : "No data";
-  const tokenSub = tokenSummary?.total ? `${formatUsd(tokenSummary)} estimated API cost` : "Token readings";
+  const tokenSub = tokenSummary?.total ? `${formatUsd(tokenSummary)} estimated API cost` + (s.comparison?.cost ? `, ${s.comparison.cost} from the ${s.comparison.span}` : "") : "Token readings";
 
   const nextResetText = resets.length ? resetLabel(resets[0]) : "None reported";
   const nextResetSub = resets.length ? countdownLabel(resets[0]) : "";
@@ -714,6 +717,68 @@ function renderCompanyCosts(tokens) {
     ? `API list prices${checked ? " checked " + checked : ""}. Totals use unrounded costs. Actual charges depend on your plan, discounts and fees.` : "";
 }
 
+// What changed since the period before, the split by tool, and each project. The comparison can arrive
+// after the totals, so these are drawn again when it does.
+function renderCostDetails(s) {
+  const tokens = s.tokens, compared = s.comparison?.available ? s.comparison : null;
+  const change = $("costChange");
+  const text = tokens?.summary?.total ? s.comparison?.text || (s.comparison_pending ? "Reading the previous period…" : "") : "";
+  change.hidden = !text;
+  change.textContent = text;
+  change.title = compared ? `${sessionTime.format(compared.since)} to ${sessionTime.format(compared.until)}, up to the same time of day` : "";
+
+  const cost = tokens?.summary?.cost || 0;
+  const share = (x) => cost > 0 && x.cost > 0 ? `${(100 * x.cost / cost).toFixed(1)}%` : "—";
+  const before = (rows, id) => compared ? formatUsd(rows[id] || { cost: 0, priced: true }) : "—";
+  const tools = Object.entries(tokens?.by_provider || {}).filter(([, t]) => t.total).sort(([, a], [, b]) => b.cost - a.cost || b.total - a.total);
+  $("toolCosts").hidden = tools.length < 2;
+  $("toolCosts").replaceChildren(node("h3", "By tool"), ...tools.map(([id, t]) => {
+    const item = node("div", null, "tool-cost");
+    item.append(node("span", names[id] || id), node("strong", formatUsd(t)), node("span", share(t), "cost-volume"));
+    item.title = `${plural(t.sessions || 0, "session")} · ${plural(t.total, "token")}` + (compared ? ` · ${before(compared.by_provider, id)} in the ${compared.span}` : "");
+    return item;
+  }));
+
+  const rows = $("projectRows"), projects = tokens?.by_project || [];
+  const focused = rows.contains(document.activeElement) ? document.activeElement.dataset.project : null;
+  $("projectsCsv").disabled = !projects.length;
+  $("projectBefore").textContent = compared ? compared.span : "Previous period";
+  rows.replaceChildren(...(allProjects ? projects : projects.slice(0, TOP_PROJECTS)).map((p) => {
+    const row = node("tr"), name = node("td");
+    const label = p.name || "No folder recorded";
+    if (p.cwd) {
+      const open = node("button", label, "project-link");
+      open.type = "button";
+      open.dataset.project = p.id;
+      open.title = p.cwd;
+      open.onclick = () => openProject(p.cwd);
+      name.append(open);
+    } else name.append(label);
+    name.append(node("div", p.tools.map((id) => names[id] || id).join(", "), "fine"));
+    const total = node("td", formatTokens(p.total));
+    total.title = plural(p.total, "token");
+    row.append(name, node("td", formatUsd(p)), node("td", share(p)), node("td", before(compared?.by_project, p.id)), node("td", p.sessions.toLocaleString()), total);
+    return row;
+  }));
+  if (!projects.length) {
+    const row = node("tr"), cell = node("td", tokens ? "No project usage recorded in this period." : "Project usage unavailable.", "empty-cell");
+    cell.colSpan = 6;
+    row.append(cell);
+    rows.append(row);
+  }
+  if (focused) rows.querySelector(`[data-project="${focused}"]`)?.focus();
+  $("projectMore").hidden = projects.length <= TOP_PROJECTS;
+  $("projectMore").textContent = allProjects ? `Show the top ${TOP_PROJECTS}` : `Show all ${projects.length.toLocaleString()} projects`;
+}
+
+// The Sessions tab, limited to one folder and with the most expensive first.
+function openProject(cwd) {
+  $("sessionSearch").value = cwd;
+  $("sessionOrder").value = "cost";
+  sessionPage = 0;
+  document.querySelector('[data-tab="sessions"]').click();
+}
+
 function renderTokenIntelligence(allTokens) {
   renderCompanyCosts(allTokens);
   const select = $("tokenModel");
@@ -968,13 +1033,22 @@ function render(s) {
     case "overview": renderSummary(s); renderQuotaMatrix(s); break;
     case "usage": renderHistory(s); break;
     case "burn": renderBurnAnalysis(s); break;
-    case "tokens": if (!s.tokensUnchanged) renderTokenIntelligence(s.tokens); break;
+    case "tokens": {
+      if (!s.tokensUnchanged) renderTokenIntelligence(s.tokens);
+      const costs = `${s.comparison?.since ?? ""}|${s.comparison?.until ?? ""}|${s.comparison?.text ?? !!s.comparison_pending}`;
+      if (!s.tokensUnchanged || costs !== shownCosts) renderCostDetails(s);
+      shownCosts = costs;
+      break;
+    }
     case "sessions": renderSessionUsage(s); renderRecentSessions(s.recent_sessions); break;
     case "battery": renderBattery(s.battery); break;
     case "network": renderNetworkBudget(s); break;
     case "alerts": renderEvents(s.events); break;
     case "diagnostics": renderDiagnostics(s); break;
   }
+
+  clearTimeout(render.timer);
+  if (s.comparison_pending && !document.hidden) render.timer = setTimeout(load, 2000);
 
   if ($("snoozeState")) {
     $("snoozeState").textContent = s.snooze_until > Date.now()
@@ -1130,11 +1204,13 @@ function renderSessionUsage(s) {
 function renderSessionPage(tokens) {
   const rows = $("sessionUsageRows");
   const sessions = tokens?.by_session || [];
-  const query = $("sessionSearch").value.trim().toLowerCase();
+  // A folder is found whichever slashes it is written with.
+  const plain = (value) => value?.toLowerCase().replace(/\\/g, "/");
+  const query = plain($("sessionSearch").value.trim());
   const order = $("sessionOrder").value;
   const filtered = query ? sessions.filter((s) =>
     [s.title, s.folder, s.cwd, s.provider, names[s.provider], s.id, ...s.models.map((m) => m.model)]
-      .some((value) => value?.toLowerCase().includes(query))) : sessions;
+      .some((value) => plain(value)?.includes(query))) : sessions;
   // The scanner returns newest first. Keep its order intact for later searches.
   const sorted = order === "last" ? filtered : [...filtered].sort((a, b) =>
     b[order] - a[order] || b.last - a.last);
@@ -1245,6 +1321,8 @@ $("recentSessionRows").addEventListener("click", async (e) => {
 });
 $("tokenModel").onchange = () => { tokenModel = $("tokenModel").value; if (state) renderTokenIntelligence(state.tokens); };
 $("costsCsv").onclick = async () => message(await api.export("costs-csv", Number($("period").value), "all"), "Cost breakdown saved.");
+$("projectsCsv").onclick = async () => message(await api.export("projects-csv", Number($("period").value), "all"), "Project costs saved.");
+$("projectMore").onclick = () => { allProjects = !allProjects; if (state) renderCostDetails(state); };
 for (const [id, format] of [["modelsCsv", "models-csv"], ["modelsDailyCsv", "models-daily-csv"], ["sessionsCsv", "sessions-csv"], ["modelsJson", "models-json"]]) {
   $(id).onclick = async () => message(await api.export(format, Number($("period").value), tokenModel), "Export saved.");
 }

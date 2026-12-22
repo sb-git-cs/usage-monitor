@@ -8,6 +8,18 @@ function periodStart(now, days) {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() - days + 1).getTime();
 }
 
+// The same stretch one period earlier. It ends at the same time of day, so a day still in progress
+// is compared with the same part of a day.
+function previousPeriod(now, days) {
+  const back = (t) => {
+    if (days <= 1) return t - days * DAY;
+    const d = new Date(t);
+    d.setDate(d.getDate() - days);
+    return d.getTime();
+  };
+  return { since: back(periodStart(now, days)), until: back(now) };
+}
+
 // Histories are chronological. Avoid walking weeks of points to fetch the last hour.
 function firstAt(points, time) {
   let lo = 0, hi = points.length;
@@ -19,4 +31,4 @@ function firstAt(points, time) {
   return lo;
 }
 
-module.exports = { periodStart, firstAt };
+module.exports = { periodStart, previousPeriod, firstAt };
