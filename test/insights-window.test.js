@@ -30,7 +30,7 @@ test("battery exports and clearing use separate history and reject unrelated ren
     electron: { app: { getVersion: () => "test", getPath: () => dir }, BrowserWindow: Window,
       ipcMain: { handle: (name, fn) => { handles[name] = fn; } }, nativeTheme: { shouldUseDarkColors: true },
       dialog: { showSaveDialog: async () => ({ filePath: output }) } },
-    "./tokens": { scanTokens: () => null }, "./burn": { analyzeBurn: () => [], computeHealth: () => ({}) },
+    "./token-history": { scanTokens: () => null }, "./burn": { analyzeBurn: () => [], computeHealth: () => ({}) },
   });
   module.init({ cfg: { display: displayPrefs() }, insights: quota, battery }); module.open("battery");
   const own = { sender: win.webContents }, other = { sender: {} };
@@ -62,7 +62,7 @@ test("Insights IPC only accepts its own renderer and support reports omit sensit
   const electron = { BrowserWindow: Window, app: { getVersion: () => "1.5.0", getPath: () => "." }, ipcMain: { handle: (name, fn) => { handles[name] = fn; } }, nativeTheme: { shouldUseDarkColors: true }, dialog: { showSaveDialog: async () => ({ canceled: true }) } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/insights-window.js"), "utf8"), {
     module, __dirname: path.join(__dirname, "../src"), process,
-    require: (id) => id === "electron" ? electron : id === "./insights" ? { displayPrefs } : id === "./tokens" ? require("../src/tokens") : require(id),
+    require: (id) => id === "electron" ? electron : id === "./insights" ? { displayPrefs } : id === "./token-history" ? require("../src/token-history") : require(id),
   });
   module.exports.init({ cfg: { display: displayPrefs() }, insights: { data: { events: [], snoozeUntil: 0, lastSuccess: {} }, report: () => [], budgetView: () => ({}), error: false },
     snapshot: () => ({ providers: [{ id: "claude", account: "private@example.com", access_token: "secret", status: { state: "fetch_failed", message: "sensitive error" } }] }),
@@ -96,7 +96,7 @@ test("Insights lists closed sessions and forwards Resume only from its own rende
     const module = { exports: {} };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/insights-window.js"), "utf8"), {
       module, __dirname: path.join(__dirname, "../src"), process,
-      require: (id) => id === "electron" ? electron : id === "./insights" ? { displayPrefs } : id === "./tokens" ? { scanTokens: () => null } : require(id),
+      require: (id) => id === "electron" ? electron : id === "./insights" ? { displayPrefs } : id === "./token-history" ? { scanTokens: () => null } : require(id),
     });
     module.exports.init({ cfg: { display: displayPrefs() }, insights: { data: { events: [], snoozeUntil: 0, lastSuccess: {} }, report: () => [], budgetView: () => ({}), error: false },
       sessions, resume: (key) => { resumed.push(key); return { ok: true, message: "Opening" }; }, save: () => true });
@@ -124,7 +124,7 @@ test("Insights skips transcript scans for device tabs and discards a scan from b
   const slow = new Promise((resolve) => { resolveFirst = resolve; });
   const module = load("src/insights-window.js", {
     electron: { app: { getVersion: () => "test" }, ipcMain: { handle() {} }, nativeTheme: {} },
-    "./tokens": { scanTokens({ enabled }) {
+    "./token-history": { scanTokens({ enabled }) {
       scans.push(enabled);
       return scans.length === 1 ? slow : { summary: { total: 8 }, by_model: [{ provider: "claude" }] };
     } },
@@ -170,7 +170,7 @@ test("Insights accepts the automatic text size", async () => {
   }
   const module = load("src/insights-window.js", {
     electron: { app: { getVersion: () => "test", getPath: () => "." }, BrowserWindow: Window, ipcMain: { handle: (name, fn) => { handles[name] = fn; } }, nativeTheme: { shouldUseDarkColors: false }, dialog: {} },
-    "./tokens": { scanTokens: () => null }, "./burn": { analyzeBurn: () => [], computeHealth: () => ({}) },
+    "./token-history": { scanTokens: () => null }, "./burn": { analyzeBurn: () => [], computeHealth: () => ({}) },
   });
   const cfg = { display: displayPrefs({ scale: 130 }) };
   module.init({ cfg, insights: { data: { events: [], snoozeUntil: 0, lastSuccess: {} }, error: false }, save: () => true });
@@ -187,7 +187,7 @@ test("the report names the requested period and omits the unit when no budget li
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/insights-window.js"), "utf8"), {
     module, __dirname: path.join(__dirname, "../src"), process,
-    require: (id) => id === "electron" ? { app: {}, BrowserWindow: class {}, ipcMain: {}, dialog: {}, nativeTheme: {} } : id === "./insights" ? { displayPrefs } : id === "./tokens" ? require("../src/tokens") : require(id),
+    require: (id) => id === "electron" ? { app: {}, BrowserWindow: class {}, ipcMain: {}, dialog: {}, nativeTheme: {} } : id === "./insights" ? { displayPrefs } : id === "./token-history" ? require("../src/token-history") : require(id),
   });
   const { generateReport } = module.exports;
   const day = generateReport({ days: 1, tokens: null, budget: { used: 4.2e8, limit: 0 } });

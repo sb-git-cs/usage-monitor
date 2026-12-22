@@ -262,7 +262,7 @@ test("installer builds download with electron-updater and install silently, then
   updater.start({ ...ctx, kind: "installer" });
   t.after(() => updater.stop());
   await updater.automatic();
-  await tick(20);
+  await until(() => installs.length);
   assert.equal(autoUpdater.autoDownload, true);
   assert.equal(autoUpdater.autoInstallOnAppQuit, true);
   assert.equal(autoUpdater.listenerCount("error") > 0, true, "an updater error never becomes an uncaught 'error' event");

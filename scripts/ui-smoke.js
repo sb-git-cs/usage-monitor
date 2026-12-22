@@ -917,7 +917,9 @@ async function checkInsights() {
   const recentSessions = [{ key: "codex:019a3c2e", tool: "codex", cli: "codex", label: "Codex", name: hostile, cwd: "D:\\work\\api", id: "019a3c2e",
     started: closed, last_active: closed, closed_at: closed, godmode: false, can_resume: true, reason: null }];
   let comparison = null;
-  const view = () => ({ comparison, comparison_pending: !comparison, series: data.report(7), events: data.data.events, snooze_until: data.data.snoozeUntil, budget: data.budgetView(),
+  let savedHistory = null;
+  const month = (name, extra) => ({ ...tokenCounts, month: name, complete: true, current: false, change: null, ...extra });
+  const view = () => ({ comparison, comparison_pending: !comparison, history: savedHistory, history_pending: !savedHistory, series: data.report(7), events: data.data.events, snooze_until: data.data.snoozeUntil, budget: data.budgetView(),
     tokens, battery: batteryView, display: cfg.display, dark: true, recent_sessions: recentSessions,
     diagnostics: { storage: "ok", providers: [{ id: "codex", state: "stale", last_success: future }], network: { state: "setup_required", coverage: "Partial observed traffic" } } });
   const actions = [];
@@ -925,7 +927,7 @@ async function checkInsights() {
   win.webContents.on("console-message", (details) => { if (details.level === "error") errors.push(details.message); });
   ipcMain.handle("insights:get", async (_event, days) => {
     if (days === 30) await wait(150);
-    return { ...view(), days };
+    return { ...view(), days, period: days, ...(typeof days === "string" ? { readings_days: 30, missing_days: { from: "2026-10-05" } } : {}) };
   });
   ipcMain.handle("insights:action", (_e, action, value) => {
     actions.push([action, value]);
@@ -933,6 +935,7 @@ async function checkInsights() {
     if (action === "snooze") data.snooze(Number(value));
     if (action === "display") cfg.display = displayPrefs(value);
     if (action === "budget") data.setBudget(value);
+    if (action === "clear-history") savedHistory = { months: [], complete_from: null };
     return { ok: true };
   });
   const exports = [];
@@ -968,12 +971,55 @@ async function checkInsights() {
     assert.match(early.tools, /Codex\$0\.42.*Claude Code\$0\.10/);
     assert.ok(early.first.includes(hostile) && early.first.includes("—"));
     assert.deepEqual([early.rows, early.more], [10, "Show all 12 projects"]);
-    comparison = { available: true, span: "previous 7 days", since: time - 13 * 86400000, until: time - 7 * 86400000, text: hostile, cost: "up 50%",
+    comparison = { available: true, span: "previous 7 days", against: "the previous 7 days", during: "in the previous 7 days", since: time - 13 * 86400000, until: time - 7 * 86400000, text: hostile, cost: "up 50%",
       summary: tokenCounts, by_provider: {}, by_project: { project0: { cost: 0.21, priced: true } } };
     await win.webContents.executeJavaScript(`document.getElementById("projectMore").click(); load()`);
     const late = await details();
     assert.deepEqual([late.change, late.rows, late.more, late.before], [hostile, 12, "Show the top 10", "previous 7 days"]);
     assert.match(late.first, /\$0\.21/);
+    // Saved months: listed, opened from the table or the picker, exported, and cleared.
+    const months = () => win.webContents.executeJavaScript(`({ rows: [...document.querySelectorAll("#monthRows tr")].map((row) => row.textContent), options: [...document.querySelectorAll("#periodMonths option")].map((o) => o.value),
+      hidden: document.getElementById("periodMonths").hidden, period: document.getElementById("period").value, note: document.getElementById("monthNote").textContent, warning: document.getElementById("costWarning").textContent })`);
+    const unread = await months();
+    assert.deepEqual([unread.rows, unread.options, unread.hidden], [["Reading the logs the tools still have…"], [], true]);
+    savedHistory = { complete_from: "2026-10-05", months: [month("2026-12", { current: true }), month("2026-11", { change: "up 50%" }), month("2026-10", { complete: false })] };
+    await win.webContents.executeJavaScript(`load()`);
+    const listed = await months();
+    assert.deepEqual([listed.options, listed.hidden, listed.period], [["2026-12", "2026-11", "2026-10"], false, "7"]);
+    assert.match(listed.rows[0], /2026So far\$0\.42—1150$/);
+    assert.match(listed.rows[1], /2026\$0\.42up 50%/);
+    assert.match(listed.rows[2], /Some days may be missing/);
+    assert.match(listed.note, /stay after the tools delete their logs.*Complete from .*5/);
+    await win.webContents.executeJavaScript(`document.querySelectorAll("#monthRows .project-link")[1].click()`);
+    await wait(120);
+    const chosen = await months();
+    assert.equal(chosen.period, "2026-11");
+    assert.match(chosen.warning, /may be missing\. Saved history is complete from .*5/);
+    assert.equal(await win.webContents.executeJavaScript(`document.getElementById("periodNote").hidden`), true, "costs cover the whole month");
+    await win.webContents.executeJavaScript(`document.getElementById("projectsCsv").click(); document.querySelector('[data-tab="battery"]').click()`);
+    await wait(120);
+    assert.deepEqual(exports.shift(), ["projects-csv", "2026-11", "all"]);
+    assert.match(await win.webContents.executeJavaScript(`document.getElementById("periodNote").textContent`), /last 30 days are shown/);
+    await win.webContents.executeJavaScript(`document.querySelector('[data-tab="tokens"]').click()`);
+    await wait(120);
+    await win.webContents.executeJavaScript(`window.confirm = () => false; document.getElementById("historyClear").click()`);
+    await wait(80);
+    assert.equal(actions.length, 0, "clearing asks first");
+    await win.webContents.executeJavaScript(`window.confirm = () => true; document.getElementById("historyClear").click()`);
+    await wait(400);
+    const cleared = await months();
+    assert.deepEqual([actions.pop()[0], cleared.rows, cleared.options, cleared.period], ["clear-history", ["No usage saved yet."], [], "30"]);
+    await win.webContents.executeJavaScript(`document.getElementById("period").value = "7"; load()`);
+    // Ninety days fit the width without scrolling.
+    const dense = await win.webContents.executeJavaScript(`(() => {
+      const daily = Array.from({ length: 90 }, (_, i) => ({ ...state.tokens.daily[0], date: "2026-10-" + i, label: "Oct " + i }));
+      renderTokenIntelligence({ ...state.tokens, daily });
+      const bars = document.getElementById("dailyTokenBars");
+      const result = [bars.children.length, bars.scrollWidth <= bars.clientWidth, [...bars.querySelectorAll(".daily-label")].filter((el) => el.textContent).length];
+      renderTokenIntelligence(state.tokens);
+      return result;
+    })()`);
+    assert.deepEqual(dense, [90, true, 13]);
     await win.webContents.executeJavaScript(`document.getElementById("projectsCsv").click()`);
     await wait(80);
     assert.deepEqual(exports.shift(), ["projects-csv", 7, "all"]);

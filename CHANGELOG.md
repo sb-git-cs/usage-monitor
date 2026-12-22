@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.23.0 — 2026-12-22
+
+- **Reports go back further than 30 days.** Claude Code deletes its logs after 30 days, and older costs went with them. The app now saves each day's totals on this computer, so months stay available. **Insights** has a **90 days** period and every saved month in the period list, for the page, the report and the CSV and JSON exports. The first reading saves everything the tools' logs still have.
+- **Cost by month.** **Insights → Models** lists each month's cost, sessions and tokens and how it changed from the month before. Select one to open it. A month with days that may be missing says so.
+- **Longer comparisons.** 30 days, 90 days and months are compared with the period before once all days of both are saved. A period that includes today is compared without it, so an unfinished day never makes costs look lower.
+- **Clear saved history** on the same tab deletes the saved totals.
+
 ## 1.22.0 — 2026-12-22
 
 - **See what each project costs.** **Insights → Models** lists the cost, share, sessions and tokens of every folder you worked in, highest cost first. Select a project to see its sessions. A Claude Code worktree counts toward its repository. **Project CSV** exports the list.

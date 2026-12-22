@@ -1910,7 +1910,7 @@ if (!gotLock) {
     applyTheme();
     insights = new Insights();
     batteryHistory = new batteryUsage.BatteryHistory();
-    insightsWindow.init({ cfg, insights, providerOn, battery: batteryHistory, snapshot: () => latest, network: () => netUsage.summary(),
+    insightsWindow.init({ cfg, insights, providerOn, historyFile: path.join(cacheDir(), "token-history.json"), battery: batteryHistory, snapshot: () => latest, network: () => netUsage.summary(),
       sessions: () => latestSessions, resume: resumeSession,
       save: () => { const saved = config.save(cfg); applyTheme(); broadcastPrefs(); sendSettings(); if (latest) broadcast(latest); return saved; },
       refresh: () => poll && poll.refresh(), openNetwork: () => netUsage.openWindow(), openSettings,
@@ -2057,6 +2057,11 @@ if (!gotLock) {
       recoverChipsIfNeeded();
     }, 800);
     setInterval(refreshAccounts, 60_000);
+    // Daily token totals are saved before the tools delete their logs. The start-up work goes first.
+    if (!SMOKE_REPORT) {
+      setTimeout(() => insightsWindow.recordHistory(), 3 * 60_000);
+      setInterval(() => insightsWindow.recordHistory(), 3600_000);
+    }
     if (process.platform === "linux") setInterval(refreshTrayMenu, 3000);
     setInterval(broadcastNet, 1000);
     watchActivity();

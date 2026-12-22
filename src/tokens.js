@@ -3,7 +3,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { claudeConfigDir, codexHome, geminiHome } = require("./paths");
 const { costOf, modelIdentity, PRICES_CHECKED } = require("./pricing");
-const { periodStart, previousPeriod } = require("./report-period");
+const { periodStart, previousPeriod, dayKey } = require("./report-period");
 const fileCache = new Map();
 const MAX_CACHED_ROWS = 20_000;
 let cachedRows = 0;
@@ -273,6 +273,7 @@ async function scan(provider, root, since, now, coverage, metas) {
   return result;
 }
 // cost: USD at list prices of the responses that have one; unpriced: tokens of those that do not.
+// An item is one response, or a saved day's total of a session and model, which has turns and unpriced.
 function add(target, item) {
   target.input += item.input;
   target.output += item.output;
@@ -280,8 +281,9 @@ function add(target, item) {
   target.cache_write += item.cache_write;
   target.reasoning += item.reasoning;
   const tokens = item.input + item.output + item.cache_read + item.cache_write;
-  target.total += tokens; target.turns++;
-  if (item.cost == null) target.unpriced += tokens; else target.cost += item.cost;
+  target.total += tokens; target.turns += item.turns ?? 1;
+  if (item.unpriced != null) { target.unpriced += item.unpriced; target.cost += item.cost; }
+  else if (item.cost == null) target.unpriced += tokens; else target.cost += item.cost;
 }
 // Codex's thread names, the titles its own session list shows.
 async function codexTitles(codexDir) {
@@ -331,7 +333,6 @@ function projectBreakdown(sessions) {
     return finish({ ...p, name: parent ? `${parent}/${p.name}` : p.name });
   }).sort(byCost);
 }
-function dayKey(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
 // The model determines the price and company. Keep client-specific rows for drill-down
 // and merge the same model across clients here. Never sum percentages or rounded cents.
 function companyBreakdown(models) {
@@ -409,21 +410,27 @@ async function scanTokens({ days = 7, enabled = {}, claudeDir = claudeConfigDir,
   firstDay.setHours(0, 0, 0, 0);
   const { items, metas, coverage } = await collect(since, nowMs, { enabled, claudeDir, codexDir, geminiDir });
   const titles = enabled.codex === false ? new Map() : await codexTitles(folderOf(codexDir));
+  return summarise(items, { metas, titles, coverage, days: numDays, since, until: nowMs, firstDay, today });
+}
+
+// The report of a period from its responses, or from saved daily totals (items with a date).
+function summarise(items, { metas, titles, coverage, days: numDays, since, until, firstDay, today }) {
   const summary = empty(), byProvider = Object.fromEntries(coverage.providers.map((p) => [p, empty()])), models = new Map(), sessions = new Map(), daily = new Map();
   const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, label: `${hour}:00`, tokens: 0, turns: 0 }));
   for (const item of items) {
     add(summary, item); add(byProvider[item.provider], item);
     const instant = new Date(item.t);
-    const key = `${item.provider}:${item.model}`, date = dayKey(instant);
+    const key = `${item.provider}:${item.model}`, date = item.date || dayKey(instant);
     const m = models.get(key) || { ...empty(), id: digest(key), provider: item.provider, model: item.model, days: new Map(), sessions: new Set() };
     add(m, item); m.sessions.add(item.session);
     const md = m.days.get(date) || { ...empty(), date }; add(md, item); m.days.set(date, md); models.set(key, m);
     const d = daily.get(date) || { ...empty(), date, label: instant.toLocaleDateString(undefined, { month: "short", day: "numeric" }) };
     add(d, item); daily.set(date, d);
     const session = sessions.get(item.session) || { ...empty(), id: item.session, provider: item.provider, first: item.t, last: item.t, models: new Map() };
-    add(session, item); session.first = Math.min(session.first, item.t); session.last = Math.max(session.last, item.t);
+    add(session, item); session.first = Math.min(session.first, item.t); session.last = Math.max(session.last, item.last ?? item.t);
     const sm = session.models.get(key) || { ...empty(), id: m.id, model: item.model };
     add(sm, item); session.models.set(key, sm); sessions.set(item.session, session);
+    if (item.date) continue;
     const hour = hourly[instant.getHours()];
     hour.tokens += item.input + item.output + item.cache_read + item.cache_write;
     hour.turns++;
@@ -446,7 +453,7 @@ async function scanTokens({ days = 7, enabled = {}, claudeDir = claudeConfigDir,
       models: [...s.models.values()].map(finish).sort((a, b) => b.total - a.total) };
   }).sort((a, b) => b.last - a.last);
   const used = (id) => bySession.filter((s) => s.provider === id).length;
-  return { days: numDays, since, until: nowMs, summary: finish(summary), coverage, pricing,
+  return { days: numDays, since, until, summary: finish(summary), coverage, pricing,
     by_company: companyBreakdown(models.values()),
     by_provider: Object.fromEntries(coverage.providers.map((id) => [id, { ...finish(byProvider[id]), sessions: used(id) }])),
     by_project: projectBreakdown(bySession),
@@ -512,4 +519,6 @@ function modelExport(tokens, format, selected = "all", previous = null) {
   }
   return [header.join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\n");
 }
-module.exports = { scanTokens, scanPrevious, modelExport, companyBreakdown };
+module.exports = { scanTokens, scanPrevious, modelExport, companyBreakdown,
+  // For token-history.js.
+  collect, summarise, codexTitles, claudeKeepsDays, folderOf, projectOf };

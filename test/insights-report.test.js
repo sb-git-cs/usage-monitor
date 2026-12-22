@@ -9,12 +9,12 @@ test("the page gets the totals first and the comparison when it is ready; the re
   let finish;
   const module = load("src/insights-window.js", {
     electron,
-    "./tokens": {
+    "./token-history": {
       scanTokens() {
         calls.push("current");
         return { summary: { total: 150, cost: 3, priced: true, sessions: 1 }, by_model: [], by_project: [{ id: "p" }], by_provider: { claude: {} } };
       },
-      scanPrevious({ days }) {
+      previousTotals({ days }) {
         calls.push("previous");
         return new Promise((resolve) => {
           finish = () => resolve({ days, available: true, since: 1, until: 2, summary: { total: 100, cost: 2, priced: true }, by_provider: {}, by_project: { p: { cost: 2 } } });
@@ -72,7 +72,7 @@ const tokens = {
     session("s1", "claude", "Fix *checkout* | pay", "shop", [used("mystery", 1000, 0, false), used("opus-5-5", 1500, 1.25)], { agents: 1 }),
     session("abcdef12", "claude", null, "api", [used("opus-5-5", 500, 0.25)])],
 };
-const comparison = { available: true, span: "previous 7 days", text: "Up 50% from $1.00 in the previous 7 days.", by_provider: { claude: { cost: 1, priced: true } },
+const comparison = { available: true, same_time: true, span: "previous 7 days", text: "Up 50% from $1.00 in the previous 7 days.", by_provider: { claude: { cost: 1, priced: true } },
   by_project: { p1: { cost: 0.9, priced: true }, q14: { cost: 0.05, priced: true }, q15: { cost: 0.05, priced: true } } };
 
 test("the report leads with cost by project, tool and session, and lists each model once", () => {
@@ -116,4 +116,81 @@ test("the report leaves out the earlier column when there is nothing to compare,
   assert.match(alone, /\| API cost \| Share \|\n\|---\|---\|---:\|---:\|---:\|---:\|\n/);
   const cents = generateReport({ days: 7, tokens: { summary: { ...counts(10, 0.004), cache_efficiency_pct: 0, avg_turn_tokens: 5, sessions: 1 }, by_model: [], by_session: [] } });
   assert.match(cents, /API-equivalent cost\*\*: <\$0\.01 over 1 session, at/);
+});
+
+test("a period from saved days says which days are compared, and why some are not", () => {
+  const { compare } = load("src/insights-window.js", { electron }, ["compare"]);
+  const time = (m, d, h = 0) => new Date(2026, m - 1, d, h).getTime();
+  const report = { summary: { total: 10, cost: 9 } }, before = { available: true, summary: { total: 10, cost: 2, priced: true }, compared: { cost: 3, total: 10 } };
+  const days = compare(report, { ...before, days: 90, kind: "finished", since: time(6, 26), until: time(9, 23) - 1 });
+  assert.equal(days.text, "Up 50% from $2.00 in the previous 90 days, not counting today.", "today's cost is on the page but not in the change");
+  const soFar = compare(report, { ...before, days: "2026-12", kind: "finished", since: time(11, 1), until: time(11, 22) - 1 });
+  assert.match(soFar.text, /^Up 50% from \$2\.00 for .*1.*21.*, not counting today\.$/);
+  assert.equal(soFar.same_time, false);
+  const whole = compare(report, { ...before, compared: { cost: 9, total: 10 }, days: "2026-11", kind: "month", since: time(10, 1), until: time(11, 1) - 1 });
+  assert.match(whole.text, /^Up 350% from \$2\.00 in .*2026\.$/);
+  const none = compare(report, { available: false, reason: "unsaved", days: "2026-11", kind: "month", since: time(10, 1) });
+  assert.match(none.text, /^Not compared with .*2026: some of its days were not saved\.$/);
+  const german = compare(report, { ...before, days: "2026-11", kind: "month", since: time(10, 1), until: time(11, 1) - 1 }, "de");
+  assert.equal(german.span, "Oktober 2026", "the page asks in its own language");
+  assert.match(compare(report, { available: false, reason: "started", days: "2026-12", kind: "finished" }).text, /no finished day/);
+});
+
+test("months and 90 days come from the saved totals; plan readings stay within the last 30 days", async () => {
+  const calls = [], asked = [];
+  let recorded = 0;
+  const module = load("src/insights-window.js", {
+    electron,
+    "./token-history": {
+      scanTokens({ days }) { calls.push(["scanTokens", days]); return { summary: { total: 1 }, hourly: [1] }; },
+      savedReport({ period, file }) {
+        calls.push(["savedReport", period, file]);
+        return { summary: { total: 5, cost: 2, priced: true }, period, by_model: [], saved: { complete: false, complete_from: "2026-11-23" }, previous: { available: false, reason: "unsaved", days: period, kind: "month", since: 0 } };
+      },
+      savedMonths({ maxAge }) {
+        calls.push(["savedMonths", maxAge]);
+        const month = (name, cost, complete = true, current = false) => ({ month: name, cost, total: 1, complete, current });
+        return { months: [month("2027-01", 9, true, true), month("2026-12", 3), month("2026-11", 2), month("2026-10", 1, false)], recorded };
+      },
+    },
+  }, ["view"]);
+  module.init({ cfg: {}, historyFile: "history.json", insights: { report: (days) => { asked.push(days); return []; }, budgetView: () => ({}), data: { events: [], lastSuccess: {} } } });
+  const first = await module.view("2026-11", "tokens");
+  assert.deepEqual([first.period, first.days, first.readings_days, first.history, first.history_pending], ["2026-11", 30, 30, null, true]);
+  assert.deepEqual(first.missing_days, { from: "2026-11-23" });
+  assert.match(first.comparison.text, /^Not compared/);
+  await new Promise((resolve) => setImmediate(resolve));
+  const next = await module.view("2026-11", "tokens", first.tokenRevision);
+  assert.equal(next.tokensUnchanged, true);
+  assert.deepEqual(next.history.months.map((m) => m.change), [null, "up 50%", null, null], "only whole months are compared");
+  assert.equal((await module.view(90, "overview")).tokens.summary.total, 5);
+  assert.deepEqual((await module.view("2026-11", "usage")).tokens.hourly, [1], "the hours of the day come from the logs");
+  assert.equal((await module.view("2026-13", "battery")).period, 7, "not a month");
+  assert.deepEqual([...new Set(asked)], [30, 7]);
+  assert.deepEqual(calls, [["savedReport", "2026-11", "history.json"], ["savedMonths", undefined], ["savedReport", 90, "history.json"], ["scanTokens", 30]]);
+
+  // Recorded in the background only when the last reading is old.
+  calls.length = 0;
+  await module.recordHistory();
+  recorded = Date.now();
+  await module.recordHistory();
+  await module.recordHistory();
+  assert.deepEqual(calls, [["savedMonths", 12 * 3600_000], ["savedMonths", 12 * 3600_000]]);
+  module.providersChanged();
+  await module.recordHistory();
+  assert.equal(calls.length, 3, "a tool switched on is read soon");
+});
+
+test("a report on a long period names it, lists months and says what may be missing", () => {
+  const { generateReport } = load("src/insights-window.js", { electron });
+  const day = (date, cost, priced = true) => ({ date, ...counts(cost * 100, cost, priced) });
+  const daily = [...Array.from({ length: 30 }, (_, i) => day(`2026-11-${String(i + 1).padStart(2, "0")}`, 1)), day("2026-12-01", 2), day("2026-12-02", 3, false)];
+  const long = generateReport({ days: 30, period: 90, readings_days: 30, series: [1], tokens: { ...tokens, daily, saved: { complete: false, complete_from: "2026-11-05" } }, comparison: { ...comparison, same_time: false, finished: true } });
+  assert.match(long, /^Period: 90 days,/m);
+  assert.match(long, /\*\*Windows recorded\*\*: 1 in the last 30 days/);
+  assert.match(long, /\*\*Some days may be missing\.\*\* Saved history is complete from .*5/);
+  assert.match(long, /## Monthly usage\n.*\n.*\n\| 2026-11 \| 60 \| 3,000 \| \$30\.00 \|\n\| 2026-12 \| 4 \| 500 \| \$5\.00\* \|/);
+  assert.doesNotMatch(long, /## Daily usage|same time of day/);
+  assert.match(long, /leaves out today/);
+  assert.match(generateReport({ days: 30, period: "2026-11", tokens }), /^Period: [^|\d]*2026/m);
 });

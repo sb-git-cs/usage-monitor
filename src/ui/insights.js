@@ -30,6 +30,7 @@ let allProjects = false;
 let shownCosts = null;
 const TOP_PROJECTS = 10;
 const clockTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const monthYear = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
 const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const sessionTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const money = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -104,6 +105,15 @@ function seriesName(series, all = []) {
 function dayKey(t) {
   const d = new Date(t);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+const fullDay = (key) => new Date(`${key}T12:00:00`).toLocaleDateString(undefined, { dateStyle: "medium" });
+const monthLabel = (month) => monthYear.format(new Date(`${month}-15T12:00:00`));
+
+// What the picker shows: a number of days, or a month as "2026-11".
+function period() {
+  const value = $("period").value;
+  return value.includes("-") ? value : Number(value);
 }
 
 function dayLabel(key) {
@@ -432,7 +442,7 @@ function renderSummary(s) {
 
   const tokenSummary = s.tokens?.summary;
   const tokenFormatted = tokenSummary?.total ? formatTokens(tokenSummary.total) : "No data";
-  const tokenSub = tokenSummary?.total ? `${formatUsd(tokenSummary)} estimated API cost` + (s.comparison?.cost ? `, ${s.comparison.cost} from the ${s.comparison.span}` : "") : "Token readings";
+  const tokenSub = tokenSummary?.total ? `${formatUsd(tokenSummary)} estimated API cost` + (s.comparison?.cost ? `, ${s.comparison.cost} from ${s.comparison.against}` : "") : "Token readings";
 
   const nextResetText = resets.length ? resetLabel(resets[0]) : "None reported";
   const nextResetSub = resets.length ? countdownLabel(resets[0]) : "";
@@ -666,7 +676,7 @@ function renderBurnAnalysis(s) {
   }
 }
 
-function renderCompanyCosts(tokens) {
+function renderCompanyCosts(tokens, missing = null) {
   const summary = tokens?.summary, coverage = tokens?.coverage;
   const groups = tokens?.by_company || [];
   const partial = coverage?.skipped_files || coverage?.truncated;
@@ -680,6 +690,7 @@ function renderCompanyCosts(tokens) {
   if (partial) warnings.push("Partial scan." + (coverage.skipped_files ? ` Skipped ${plural(coverage.skipped_files, "file")}.` : "")
     + (coverage.truncated ? " Some records exceeded scan limits." : ""));
   if (summary?.unpriced) warnings.push(`${plural(summary.unpriced, "token")} have no known rate. * marks a partial cost.`);
+  if (missing && summary?.total) warnings.push("Some days of this period may be missing." + (missing.from ? ` Saved history is complete from ${fullDay(missing.from)}.` : ""));
   $("costWarning").hidden = !warnings.length;
   $("costWarning").textContent = warnings.join(" ");
   const grid = $("companyCosts");
@@ -725,7 +736,7 @@ function renderCostDetails(s) {
   const text = tokens?.summary?.total ? s.comparison?.text || (s.comparison_pending ? "Reading the previous period…" : "") : "";
   change.hidden = !text;
   change.textContent = text;
-  change.title = compared ? `${sessionTime.format(compared.since)} to ${sessionTime.format(compared.until)}, up to the same time of day` : "";
+  change.title = compared ? `${sessionTime.format(compared.since)} to ${sessionTime.format(compared.until)}${compared.same_time ? ", up to the same time of day" : ""}` : "";
 
   const cost = tokens?.summary?.cost || 0;
   const share = (x) => cost > 0 && x.cost > 0 ? `${(100 * x.cost / cost).toFixed(1)}%` : "—";
@@ -735,7 +746,7 @@ function renderCostDetails(s) {
   $("toolCosts").replaceChildren(node("h3", "By tool"), ...tools.map(([id, t]) => {
     const item = node("div", null, "tool-cost");
     item.append(node("span", names[id] || id), node("strong", formatUsd(t)), node("span", share(t), "cost-volume"));
-    item.title = `${plural(t.sessions || 0, "session")} · ${plural(t.total, "token")}` + (compared ? ` · ${before(compared.by_provider, id)} in the ${compared.span}` : "");
+    item.title = `${plural(t.sessions || 0, "session")} · ${plural(t.total, "token")}` + (compared ? ` · ${before(compared.by_provider, id)} ${compared.during}` : "");
     return item;
   }));
 
@@ -743,6 +754,7 @@ function renderCostDetails(s) {
   const focused = rows.contains(document.activeElement) ? document.activeElement.dataset.project : null;
   $("projectsCsv").disabled = !projects.length;
   $("projectBefore").textContent = compared ? compared.span : "Previous period";
+  $("projectBefore").title = change.title;
   rows.replaceChildren(...(allProjects ? projects : projects.slice(0, TOP_PROJECTS)).map((p) => {
     const row = node("tr"), name = node("td");
     const label = p.name || "No folder recorded";
@@ -771,6 +783,44 @@ function renderCostDetails(s) {
   $("projectMore").textContent = allProjects ? `Show the top ${TOP_PROJECTS}` : `Show all ${projects.length.toLocaleString()} projects`;
 }
 
+// The months with saved totals, in the picker and in their own table. Rebuilt only when they change, so
+// an open picker and the keyboard focus stay as they are.
+let shownMonths = null;
+function renderMonths(s) {
+  const months = s.history?.months || [], key = JSON.stringify([s.history, s.history_pending]);
+  if (key === shownMonths) return;
+  shownMonths = key;
+  const picker = $("period"), chosen = picker.value, group = $("periodMonths");
+  group.replaceChildren(...months.map((m) => new Option(monthLabel(m.month), m.month)));
+  // A month that is on screen stays in the picker, also after the history was cleared.
+  if (chosen.includes("-") && !months.some((m) => m.month === chosen)) group.append(new Option(monthLabel(chosen), chosen));
+  group.hidden = !group.children.length;
+  picker.value = chosen;
+
+  const from = s.history?.complete_from;
+  $("monthNote").textContent = "Each day's totals are saved on this computer, so they stay after the tools delete their logs." +
+    (from ? ` Complete from ${fullDay(from)}.` : "");
+  $("historyClear").disabled = !months.length;
+  $("monthRows").replaceChildren(...months.map((m) => {
+    const row = node("tr"), name = node("td"), open = node("button", monthLabel(m.month), "project-link");
+    open.type = "button";
+    open.onclick = () => { picker.value = m.month; picker.onchange(); scrollTo(0, 0); };
+    name.append(open);
+    const note = [m.current && "so far", !m.complete && "some days may be missing"].filter(Boolean).join(", ");
+    if (note) name.append(node("div", note[0].toUpperCase() + note.slice(1), "fine"));
+    const total = node("td", formatTokens(m.total));
+    total.title = plural(m.total, "token");
+    row.append(name, node("td", formatUsd(m)), node("td", m.change || "—"), node("td", m.sessions.toLocaleString()), total);
+    return row;
+  }));
+  if (!months.length) {
+    const row = node("tr"), cell = node("td", s.history_pending ? "Reading the logs the tools still have…" : s.history ? "No usage saved yet." : "Saved history unavailable.", "empty-cell");
+    cell.colSpan = 5;
+    row.append(cell);
+    $("monthRows").append(row);
+  }
+}
+
 // The Sessions tab, limited to one folder and with the most expensive first.
 function openProject(cwd) {
   $("sessionSearch").value = cwd;
@@ -780,7 +830,7 @@ function openProject(cwd) {
 }
 
 function renderTokenIntelligence(allTokens) {
-  renderCompanyCosts(allTokens);
+  renderCompanyCosts(allTokens, state?.missing_days);
   const select = $("tokenModel");
   const models = allTokens?.by_model || [];
   if (select && (document.activeElement !== select || !models.some((m) => m.id === tokenModel))) {
@@ -883,6 +933,9 @@ function renderTokenIntelligence(allTokens) {
     dailyBars.replaceChildren();
     $("dailyDetail").textContent = "Local calendar days in this period.";
     const days = tokens?.daily || [];
+    // More than a month of days: thin bars that fit the width, each week labelled.
+    const dense = days.length > 31;
+    dailyBars.classList.toggle("dense", dense);
     if (!days.length) {
       dailyBars.append(node("p", "No daily token records available.", "empty-state"));
     } else {
@@ -895,7 +948,7 @@ function renderTokenIntelligence(allTokens) {
         bar.style.height = d.total ? `${Math.max(1, pct)}%` : "0";
         bar.hidden = !d.total;
         barWrap.append(bar);
-        const label = node("span", d.label || d.date.slice(5), "daily-label");
+        const label = node("span", dense && days.indexOf(d) % 7 ? "" : d.label || d.date.slice(5), "daily-label");
         col.title = `${d.date} · ${plural(d.total, "token")} · ${plural(d.turns, "response")}` + (d.total ? " · " + formatUsd(d) : "");
         col.setAttribute("aria-label", col.title);
         col.tabIndex = 0;
@@ -1028,7 +1081,12 @@ function render(s) {
   const scale = typeof s.display.scale === "number" ? s.display.scale : 100;
   document.body.style.fontSize = `${14 * scale / 100}px`;
 
+  const note = !s.readings_days ? "" : { overview: "Tokens cover the chosen period. ", usage: "", battery: "", alerts: "" }[activeTab];
+  $("periodNote").hidden = !s.readings_days || note == null;
+  $("periodNote").textContent = `${note}Plan readings, alerts and battery history are kept for a month, so the last ${s.readings_days} days are shown.`;
+
   renderHealthHero(s.health);
+  renderMonths(s);
   switch (activeTab) {
     case "overview": renderSummary(s); renderQuotaMatrix(s); break;
     case "usage": renderHistory(s); break;
@@ -1048,7 +1106,7 @@ function render(s) {
   }
 
   clearTimeout(render.timer);
-  if (s.comparison_pending && !document.hidden) render.timer = setTimeout(load, 2000);
+  if ((s.comparison_pending || s.history_pending) && !document.hidden) render.timer = setTimeout(load, 2000);
 
   if ($("snoozeState")) {
     $("snoozeState").textContent = s.snooze_until > Date.now()
@@ -1113,7 +1171,7 @@ async function load() {
   const panel = $("tab-" + activeTab);
   if (!state) panel.setAttribute("aria-busy", "true");
   try {
-    const s = await api.get(Number($("period")?.value || 7), activeTab, state?.tokenRevision || state?.battery?.revision);
+    const s = await api.get(period(), activeTab, state?.tokenRevision || state?.battery?.revision);
     if (s && id === requestId) {
       panel.removeAttribute("aria-busy");
       document.body.classList.remove("refreshing-providers");
@@ -1163,10 +1221,10 @@ if ($("refresh")) $("refresh").onclick = async () => { message(await api.action(
 if ($("network")) $("network").onclick = () => api.action("network");
 if ($("openSettings")) $("openSettings").onclick = () => api.action("settings");
 
-if ($("csv")) $("csv").onclick = async () => message(await api.export("csv", Number($("period")?.value || 7)), "CSV saved.");
-if ($("json")) $("json").onclick = async () => message(await api.export("json", Number($("period")?.value || 7)), "JSON saved.");
-if ($("reportExport")) $("reportExport").onclick = async () => message(await api.export("report", Number($("period")?.value || 7)), "Report saved.");
-if ($("support")) $("support").onclick = async () => message(await api.export("diagnostics", Number($("period")?.value || 7)), "Support report saved.");
+if ($("csv")) $("csv").onclick = async () => message(await api.export("csv", period()), "CSV saved.");
+if ($("json")) $("json").onclick = async () => message(await api.export("json", period()), "JSON saved.");
+if ($("reportExport")) $("reportExport").onclick = async () => message(await api.export("report", period()), "Report saved.");
+if ($("support")) $("support").onclick = async () => message(await api.export("diagnostics", period()), "Support report saved.");
 
 setInterval(() => {
   if (!document.hidden && !document.querySelector("form:focus-within")) load();
@@ -1183,7 +1241,7 @@ function renderBattery(view) {
   if (!view?.sessions?.length) list.append(node("p", "No charge or discharge sessions observed yet.", "fine"));
   for (const s of view?.sessions || []) list.append(node("p", `${s.state === "charging" ? "Charging" : "Discharging"} · ${new Date(s.start).toLocaleString()} · ${new Date(s.end).toLocaleString()} · ${Math.round(s.from)}% · ${Math.round(s.to)}% · ${s.delta > 0 ? "+" : ""}${Math.round(s.delta)} pp · ${Math.round(s.duration / 60000)}m observed${s.partial ? " · Partial" : ""}`, "battery-session"));
 }
-$("batteryCsv").onclick = async () => message(await api.export("battery-csv", Number($("period").value)), "Battery CSV saved.");
+$("batteryCsv").onclick = async () => message(await api.export("battery-csv", period()), "Battery CSV saved.");
 $("batteryClear").onclick = async () => {
   if (!window.confirm("Clear battery history on this computer?")) return;
   message(await api.action("clear-battery"), "Battery history cleared."); await load();
@@ -1320,9 +1378,16 @@ $("recentSessionRows").addEventListener("click", async (e) => {
   message(r, r?.message || "Opening a terminal…");
 });
 $("tokenModel").onchange = () => { tokenModel = $("tokenModel").value; if (state) renderTokenIntelligence(state.tokens); };
-$("costsCsv").onclick = async () => message(await api.export("costs-csv", Number($("period").value), "all"), "Cost breakdown saved.");
-$("projectsCsv").onclick = async () => message(await api.export("projects-csv", Number($("period").value), "all"), "Project costs saved.");
+$("costsCsv").onclick = async () => message(await api.export("costs-csv", period(), "all"), "Cost breakdown saved.");
+$("projectsCsv").onclick = async () => message(await api.export("projects-csv", period(), "all"), "Project costs saved.");
+$("historyClear").onclick = async () => {
+  if (!window.confirm("Clear the saved daily totals? Days whose logs the tools have already deleted cannot be restored.")) return;
+  message(await api.action("clear-history"), "Saved history cleared. Days still in the tools' logs are read again.");
+  state = null;
+  if ($("period").value.includes("-")) $("period").value = "30";
+  await load();
+};
 $("projectMore").onclick = () => { allProjects = !allProjects; if (state) renderCostDetails(state); };
 for (const [id, format] of [["modelsCsv", "models-csv"], ["modelsDailyCsv", "models-daily-csv"], ["sessionsCsv", "sessions-csv"], ["modelsJson", "models-json"]]) {
-  $(id).onclick = async () => message(await api.export(format, Number($("period").value), tokenModel), "Export saved.");
+  $(id).onclick = async () => message(await api.export(format, period(), tokenModel), "Export saved.");
 }
