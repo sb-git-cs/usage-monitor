@@ -154,7 +154,9 @@ fun InsightsScreen(settings: Settings, onDisplayChanged: () -> Unit, onAccounts:
                 Row { for (m in listOf("system", "light", "dark")) TextButton(onClick = { mode = m; settings.themeMode = m; onDisplayChanged() }) { Text(if (mode == m) "✓ $m" else m) } }
                 Row { for (v in listOf(1f, 1.15f, 1.3f)) TextButton(onClick = { scale = v; settings.textScale = v; onDisplayChanged() }) { Text("${if (scale == v) "✓ " else ""}${(v * 100).toInt()}%") } }
                 Note("Shown on Home; widgets keep all providers.")
-                for (id in PlanReadings.MOBILE) Row {
+                // The computer's other tools are listed while it sends them, or to show a hidden one again.
+                val sent = view.snapshot?.providers.orEmpty().filter { it.state != "disabled" && it.state != "not_installed" }.map { it.id }
+                for (id in PlanReadings.MOBILE + PlanReadings.COMPUTER_ONLY.filter { it in sent || it in hidden }) Row {
                     Checkbox(checked = id !in hidden, onCheckedChange = { checked -> hidden = if (checked) hidden - id else hidden + id; settings.hiddenProviders = hidden })
                     Text(PlanReadings.NAMES[id] ?: id)
                 }

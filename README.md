@@ -45,6 +45,8 @@ Sign in once to the tools you want metered (`claude`, `codex login`, `agy`, `gro
 
 ## What you see
 
+**New in 1.21.0** — API costs now include Opus 5.6, Sonnet 5.6 and newer Gemini models, and count the agents Claude Code runs in workflows. The Android app shows Windsurf, Kiro, Amp, OpenCode, Qwen Code and Kimi Code from the paired computer, and no longer repeats an alert.
+
 **New in 1.20.0** — See API cost estimates by company and model in **Insights → Models**. Export the breakdown as CSV and check which tokens have no known price. Usage reports now include large logs, archived Codex sessions and Gemini CLI chats for enabled tools.
 
 **New in 1.19.0** — Click a plan or Sessions chip to jump to its card. The refreshed panel shows your alert threshold and can put at-risk plans first. Insights now lets you search and sort sessions, step through history with the keyboard and browse large reports more quickly.
@@ -189,7 +191,7 @@ Version 1.4.0 publishes desktop downloads only; build Android from source using 
 
 | Screen | What it shows |
 | --- | --- |
-| **Home** | Your computer's Claude Code, Codex, Gemini, Grok Build and Cursor meters, reset times and forecasts, plus its CPU, memory, GPU, disk and network. Read over your Wi-Fi every 30 seconds while the app is open. Tap a tool for every window and its saved accounts as tabs: the phone's own sign-ins, or the computer's (the computer confirms a switch). GitHub Copilot remains available in the desktop app. |
+| **Home** | Your computer's Claude Code, Codex, Gemini, Grok Build and Cursor meters, and Windsurf, Kiro, Amp, OpenCode, Qwen Code and Kimi Code when the computer reads them, with reset times and forecasts, plus its CPU, memory, GPU, disk and network. Read over your Wi-Fi every 30 seconds while the app is open. Tap a tool for every window and its saved accounts as tabs: the phone's own sign-ins, or the computer's (the computer confirms a switch). GitHub Copilot remains available in the desktop app. |
 | **Data** | Live download and upload speed; mobile and Wi-Fi data today and this billing cycle; data per app. Needs **Usage access**, which the app asks for. |
 | **Phone** | CPU clock per core, memory, storage, battery level, temperature and current, heat status. |
 | **Settings** | Pairing, status bar speed, data plan (billing day, monthly and daily caps, warning level), alerts and quiet hours, updates, permissions. |

@@ -175,6 +175,8 @@ function cacheFile(file, value) {
   fileCache.set(file, value);
   cachedRows += value.items.length;
 }
+// Claude keeps a workflow's agents deeper: <session>/subagents/workflows/<run>/agent-*.jsonl.
+const withinAgents = (dir) => dir.split(path.sep).includes("subagents");
 async function filesIn(root, since, coverage, provider, depth = 0, files = []) {
   let entries; try { entries = await fs.promises.readdir(root, { withFileTypes: true }); } catch (err) {
     if (err.code !== "ENOENT") coverage.skipped_files++;
@@ -185,12 +187,14 @@ async function filesIn(root, since, coverage, provider, depth = 0, files = []) {
     if (files.length >= MAX_FILES * 5) { coverage.truncated = true; break; }
     const batch = await Promise.all(entries.slice(start, start + 24).map(async (entry) => {
       const file = path.join(root, entry.name);
-      if (entry.isDirectory() && depth < 3) {
+      if (entry.isDirectory() && (depth < 3 || (provider === "claude" && depth < 5 && withinAgents(file)))) {
         if (provider === "gemini" && depth === 1 && entry.name !== "chats") return;
         return { dir: file };
       }
       if (!entry.isFile()) return;
       if (provider === "gemini" ? depth < 2 || !/\.jsonl?$/.test(entry.name) : !entry.name.endsWith(".jsonl")) return;
+      // A workflow's folder also holds its journal, which repeats what its agents returned.
+      if (depth > 3 && provider === "claude" && !entry.name.startsWith("agent-")) return;
       try {
         const stat = await fs.promises.stat(file);
         if (stat.mtimeMs >= since) return { file, stat };
@@ -205,12 +209,15 @@ async function filesIn(root, since, coverage, provider, depth = 0, files = []) {
   }
   return files;
 }
-// A Claude sub-agent's transcript (<project>/<session>/subagents/agent-*.jsonl) belongs to the
-// session that started it, whose own transcript is <project>/<session>.jsonl.
+// A Claude sub-agent's transcript (<project>/<session>/subagents/agent-*.jsonl, or deeper for a
+// workflow's agents) belongs to the session that started it, whose own transcript is
+// <project>/<session>.jsonl.
 function sessionFile(provider, file) {
-  if (provider !== "claude" || path.basename(path.dirname(file)) !== "subagents") return { file, agent: false };
-  const dir = path.dirname(path.dirname(file));
-  return { file: path.join(path.dirname(dir), `${path.basename(dir)}.jsonl`), agent: true };
+  if (provider !== "claude") return { file, agent: false };
+  for (let dir = path.dirname(file), up = 0; up < 3; up++, dir = path.dirname(dir)) {
+    if (path.basename(dir) === "subagents") return { file: `${path.dirname(dir)}.jsonl`, agent: true };
+  }
+  return { file, agent: false };
 }
 async function readTranscript(provider, { file, stat }, coverage) {
   const cached = fileCache.get(file);

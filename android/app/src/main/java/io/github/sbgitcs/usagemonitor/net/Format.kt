@@ -44,7 +44,11 @@ object Format {
         return (value / (1024 * 1024)).let { if (it < 10) "%.1f".format(Locale.US, it) else it.roundToInt().toString() } to "MB/s"
     }
 
-    fun percent(value: Double?): String = value?.let { "${it.coerceIn(0.0, 999.0).roundToInt()}%" } ?: "—"
+    /** Rounded, but never 100% before the limit: 99.6 shows as 99%, as on the desktop. */
+    fun percent(value: Double?): String = value?.let { v ->
+        val n = v.coerceIn(0.0, 999.0).roundToInt()
+        "${if (v < 100) minOf(99, n) else n}%"
+    } ?: "—"
 
     /** "just now", "5 min ago", "3 h ago", "2 days ago". */
     fun ago(then: Long, now: Long): String {

@@ -40,6 +40,25 @@ class PlanReadingsTest {
         assertFalse(PlanReadings.fromDesktop(desktop(), 100_000, false, 100_000).computerCached)
     }
 
+    @Test fun theComputersOtherToolsAreShownFromItsReadingsAndCopilotIsNot() {
+        val sent = listOf("kimi", "copilot", "claude", "windsurf", "grok", "kiro", "amp", "opencode", "qwen", "unknown-tool").map { provider(it) }
+        val view = PlanReadings.fromDesktop(desktop().copy(providers = sent), 100_000, false, 100_000)
+        val shown = PlanReadings.selectReadings(view.snapshot!!.providers, emptyList(), "legacy", "legacy", 100_000)
+        assertEquals(listOf("claude", "grok", "windsurf", "kiro", "amp", "opencode", "qwen", "kimi"), shown.map { it.id })
+        assertTrue(shown.all { it.state == "ok" && it.source == "desktop" })
+        assertTrue("every shown tool has a name", shown.all { it.id in PlanReadings.NAMES })
+        assertEquals("never read or signed in to on the phone", emptyList<String>(), PlanReadings.MOBILE.filter { it in PlanReadings.COMPUTER_ONLY })
+    }
+
+    @Test fun aModelsOwnFiveHourLimitDoesNotStandInForThePlansWindow() {
+        val plan = PlanWindow("five_hour", "5h", 20.0, null, null, null)
+        val model = PlanWindow("five_hour", "Spark 5h", 95.0, null, null, null)
+        val weekly = PlanWindow("weekly", "Weekly", 60.0, null, null, null)
+        assertEquals("5h", provider("codex").copy(windows = listOf(model, weekly, plan)).currentWindow()!!.label)
+        assertEquals("Spark 5h", provider("codex").copy(windows = listOf(model, weekly)).currentWindow()!!.label)
+        assertEquals("Weekly", provider("codex").copy(windows = listOf(weekly)).currentWindow()!!.label)
+    }
+
     @Test fun missingComputerSnapshotDoesNotInventAReading() {
         val view = PlanReadings.fromDesktop(null, 0, true, 100_000)
         assertNull(view.snapshot)

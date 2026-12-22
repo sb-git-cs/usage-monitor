@@ -25,8 +25,13 @@ data class PlanView(val snapshot: DesktopSnapshot?, val computerCached: Boolean)
  * linked token. Copilot is metered only on the computer.
  */
 object PlanReadings {
+    /** Tools this phone can read itself, with a sign-in made here or the computer's. */
     val MOBILE = listOf("claude", "codex", "gemini", "grok", "cursor")
-    val NAMES = mapOf("claude" to "Claude Code", "codex" to "Codex", "gemini" to "Gemini", "grok" to "Grok Build", "cursor" to "Cursor")
+    /** Tools shown from the computer's readings only. */
+    val COMPUTER_ONLY = listOf("windsurf", "kiro", "amp", "opencode", "qwen", "kimi")
+    private val ORDER = MOBILE + "x_subscription" + COMPUTER_ONLY
+    val NAMES = mapOf("claude" to "Claude Code", "codex" to "Codex", "gemini" to "Gemini", "grok" to "Grok Build", "cursor" to "Cursor",
+        "windsurf" to "Windsurf", "kiro" to "Kiro", "amp" to "Amp", "opencode" to "OpenCode", "qwen" to "Qwen Code", "kimi" to "Kimi Code")
     private const val FRESH_MS = 30 * 60_000L
     private const val DIRECT_EVERY_MS = 2 * 60_000L
     private const val TOKENS_EVERY_MS = 10 * 60_000L
@@ -284,7 +289,7 @@ object PlanReadings {
             if (p.state == "ok" && now - (p.fetchedAt ?: 0) > FRESH_MS)
                 p.copy(state = "stale", hint = "Last reading ${Format.ago(p.fetchedAt ?: 0, now)}") else p
         }
-        val ids = (MOBILE + "x_subscription").filter { it in fromDesktop || it in read }
+        val ids = ORDER.filter { it in fromDesktop || it in read }
         return ids.mapNotNull { id ->
             val d = fromDesktop[id]
             val x = read[id]
@@ -322,6 +327,6 @@ object PlanReadings {
                 merge(if (pc.isEmpty()) emptyList() else consolidateSubscription(pc, desktopRegime, now),
                     if (linked.isEmpty()) emptyList() else consolidateSubscription(linked, desktopRegime, now), now)
             }
-        return other + selected
+        return (other + selected).sortedBy { ORDER.indexOf(it.id) }
     }
 }

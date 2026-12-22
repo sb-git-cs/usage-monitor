@@ -8,9 +8,17 @@ import java.security.MessageDigest
 /** Quota observations only; credentials and account names are never stored here. */
 object InsightHistory {
     const val DAY = 86_400_000L
+    private const val SAME_RESET_MS = 5 * 60_000L
     fun accountRef(value: String?): String = value?.takeIf { it.isNotBlank() }?.let {
         MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).take(8).joinToString("") { b -> "%02x".format(b) }
     } ?: "unidentified"
+
+    /** Providers repeat a window's reset time with up to a second of jitter; a new window moves it by hours. */
+    fun sameReset(a: String, b: String): Boolean {
+        if (a == b) return true
+        val gap = (a.toLongOrNull() ?: return false) - (b.toLongOrNull() ?: return false)
+        return gap in -SAME_RESET_MS..SAME_RESET_MS
+    }
 
     fun read(raw: String?): JSONObject = runCatching { JSONObject(raw ?: "{}") }.getOrDefault(JSONObject())
 
@@ -29,7 +37,7 @@ object InsightHistory {
                 val points = s.optJSONArray("points") ?: JSONArray().also { s.put("points", it) }
                 val last = points.optJSONObject(points.length() - 1)
                 val reset = w.resetsAt?.toString() ?: "unknown"
-                var segment = if (last?.optString("reset") == reset) last.optString("segment") else "$reset-$now"
+                var segment = if (last != null && sameReset(last.optString("reset"), reset)) last.optString("segment") else "$reset-$now"
                 if (last != null && used < last.optDouble("used") - 1) segment = "$reset-$now"
                 if (last != null && now - last.optLong("at") < 900_000 && segment == last.optString("segment")) continue
                 points.put(JSONObject().put("at", now).put("used", used).put("reset", reset).put("segment", segment))

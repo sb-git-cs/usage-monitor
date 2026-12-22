@@ -79,11 +79,17 @@ function formatBurn(burn) {
   return `${b > 0 ? "+" : ""}${rounded}%/h`;
 }
 
+// "1 day", "2.5 days".
+function dayCount(hours) {
+  const days = Math.round((hours / 24) * 10) / 10;
+  return `${days} day${days === 1 ? "" : "s"}`;
+}
+
 function formatHours(h) {
   if (h == null || !Number.isFinite(h)) return "—";
-  if (h < 1) return `< 1h (${Math.round(h * 60)}m)`;
+  if (h < 1) return `< 1h (${Math.min(59, Math.round(h * 60))}m)`;
   if (h < 24) return `~${(Math.round(h * 10) / 10)}h`;
-  return `~${(Math.round((h / 24) * 10) / 10)} days`;
+  return `~${dayCount(h)}`;
 }
 
 function seriesName(series, all = []) {
@@ -163,8 +169,7 @@ function countdownLabel(t) {
   const hours = Math.floor(diffMins / 60);
   const mins = diffMins % 60;
   if (hours < 24) return `in ${hours}h ${mins}m`;
-  const days = Math.round((hours / 24) * 10) / 10;
-  return `in ${days} days`;
+  return `in ${dayCount(hours)}`;
 }
 
 function paceOf(series) {

@@ -90,6 +90,10 @@ class LogicTest {
         assertEquals("8.8 KB/s", Format.rateShort(8.8 * 1024))
         assertEquals("1.2" to "MB/s", Format.rateIcon(1.2 * 1024 * 1024))
         assertEquals("—", Format.percent(null))
+        assertEquals("63%", Format.percent(62.5))
+        assertEquals("not at the limit yet", "99%", Format.percent(99.6))
+        assertEquals("100%", Format.percent(100.0))
+        assertEquals("104%", Format.percent(104.2))
     }
 
     @Test

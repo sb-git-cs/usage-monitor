@@ -5,7 +5,8 @@ const { displayPrefs } = require("./insights");
 const { periodStart } = require(path.join(__dirname, "report-period"));
 const tokens = require("./tokens");
 const { modelExport } = tokens;
-const providerByName = new Map(require(path.join(__dirname, "models")).PROVIDERS.map((p) => [p.displayName, p.id]));
+const { PROVIDERS, shownPct } = require(path.join(__dirname, "models"));
+const providerByName = new Map(PROVIDERS.map((p) => [p.displayName, p.id]));
 providerByName.set("X Subscription", "x_subscription");
 // By absolute path, like burn below: some test loaders resolve bare relative paths from their own folder.
 const { createOffload } = require(path.join(__dirname, "offload"));
@@ -69,7 +70,7 @@ function generateReport(v) {
   const STATUS = { exhausted: "Used up", critical: "Runs out", elevated: "Watch", sustainable: "On pace", cooling: "Falling", idle: "Idle" };
   const gb = (n) => `${((Number(n) || 0) / 1e9).toFixed(2)} GB`;
   // Cost at API list prices; "—" when nothing in the row has a published price.
-  const usd = (x) => (x && Number.isFinite(x.cost) && (x.priced || x.cost > 0) ? `$${x.cost < 0.01 && x.cost > 0 ? "<0.01" : x.cost.toFixed(2)}${x.priced === false ? "*" : ""}` : "—");
+  const usd = (x) => (x && Number.isFinite(x.cost) && (x.priced || x.cost > 0) ? `${x.cost < 0.01 && x.cost > 0 ? "<$0.01" : `$${x.cost.toFixed(2)}`}${x.priced === false ? "*" : ""}` : "—");
   const when = (t) => (Number.isFinite(t) ? new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—");
   const health = Number.isFinite(v.health?.score) ? `${v.health.label} (${v.health.score}/100)` : "No current readings";
   const lines = [
@@ -81,7 +82,7 @@ function generateReport(v) {
     `- **Quota health**: ${health}`,
     `- **Windows recorded**: ${v.series?.length || 0}`,
     `- **Tokens**: ${v.tokens?.summary?.total ? v.tokens.summary.total.toLocaleString() : "0"} (${v.tokens?.summary?.cache_efficiency_pct || 0}% of prompt tokens read from cache)`,
-    ...(v.tokens?.summary?.total ? [`- **API-equivalent cost**: ${usd(v.tokens.summary)} over ${(v.tokens.summary.sessions || 0).toLocaleString()} sessions, at list prices`] : []),
+    ...(v.tokens?.summary?.total ? [`- **API-equivalent cost**: ${usd(v.tokens.summary)} over ${(v.tokens.summary.sessions || 0).toLocaleString()} session${v.tokens.summary.sessions === 1 ? "" : "s"}, at list prices`] : []),
     `- **Network this cycle**: ${v.budget?.used ? gb(v.budget.used) : "0 GB"} / ${v.budget?.limit ? gb(v.budget.limit) : "No limit set"}`,
     "",
     "## Recommendations",
@@ -91,7 +92,7 @@ function generateReport(v) {
   }
   lines.push("", "## Pace and runway", "| Plan and window | Used | Current pace | Safe pace | Resets in | Status |", "|---|---|---|---|---|---|");
   for (const w of v.burn || []) {
-    lines.push(`| ${md(NAMES[w.provider] || w.provider)} (${md(w.label)}) | ${Math.round(w.used)}% | ${w.burn_rate}%/h | ${w.safe_rate != null ? `${w.safe_rate}%/h` : "—"} | ${w.hours_to_reset != null ? `${w.hours_to_reset}h` : "—"} | ${md(STATUS[w.status] || w.status)} |`);
+    lines.push(`| ${md(NAMES[w.provider] || w.provider)} (${md(w.label)}) | ${shownPct(w.used)}% | ${w.burn_rate}%/h | ${w.safe_rate != null ? `${w.safe_rate}%/h` : "—"} | ${w.hours_to_reset != null ? `${w.hours_to_reset}h` : "—"} | ${md(STATUS[w.status] || w.status)} |`);
   }
   if (v.tokens?.coverage?.truncated || v.tokens?.coverage?.skipped_files) {
     lines.push("", "**Partial cost estimate.** Some local usage records could not be included.");

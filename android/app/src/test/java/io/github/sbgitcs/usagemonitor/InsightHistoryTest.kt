@@ -30,6 +30,19 @@ class InsightHistoryTest {
         val series = InsightHistory.read(raw).getJSONObject("series")
         assertEquals(1, series.getJSONObject(series.keys().next()).getJSONArray("points").length())
     }
+    @Test fun aResetTimeRepeatedWithJitterStaysOneSegment() {
+        val reset = now + 3600000
+        var raw = InsightHistory.record(null, snapshot("a", 40.0, reset = reset), now)
+        raw = InsightHistory.record(raw, snapshot("a", 41.0, reset = reset + 700), now + 60_000)
+        raw = InsightHistory.record(raw, snapshot("a", 44.0, reset = reset - 300), now + 900_000)
+        val series = InsightHistory.read(raw).getJSONObject("series")
+        val points = series.getJSONObject(series.keys().next()).getJSONArray("points")
+        assertEquals("readings stay 15 minutes apart", 2, points.length())
+        assertEquals(points.getJSONObject(0).getString("segment"), points.getJSONObject(1).getString("segment"))
+        assertFalse(InsightHistory.sameReset("$reset", "${reset + 3600000}"))
+        assertFalse(InsightHistory.sameReset("unknown", "$reset"))
+        assertTrue(InsightHistory.sameReset("unknown", "unknown"))
+    }
     @Test fun eventsAreBoundedAndCorruptStateRecovers() {
         var raw = "invalid"
         repeat(220) { raw = InsightHistory.event(raw, "Warning", "Body", "Suppressed", now + it) }

@@ -36,6 +36,33 @@ test("Claude costs use each cache write's lifetime, fast mode and US-only infere
   close(costOf("claude", "sonnet-4-5", tokens({ input: 1_000_000, speed: "fast", geo: "us" })), 3);
 });
 
+test("Opus 5.6 and Sonnet 5.6 are priced, fast mode and US-only inference included", () => {
+  const item = tokens({ input: 1000, cache_read: 1_000_000, cache_write: 200_000, cache_write_1h: 150_000, output: 10_000 });
+  close(costOf("claude", "opus-5-6", item), 1.854);
+  close(costOf("claude", "claude-opus-5-6-20261201", { ...item, geo: "us" }), 1.854 * 1.1);
+  close(costOf("claude", "opus-5-6", tokens({ input: 1_000_000, output: 1_000_000, speed: "fast" })), 48);
+  close(costOf("claude", "sonnet-5-6", item), (1000 * 2 + 50_000 * 2.5 + 150_000 * 4 + 1_000_000 * 0.10 + 10_000 * 10) / 1e6);
+  // Sonnet has no fast mode: the flag changes nothing.
+  close(costOf("claude", "sonnet-5-6", { ...item, speed: "fast" }), costOf("claude", "sonnet-5-6", item));
+});
+
+test("Gemini and Grok use their long-prompt prices and the ones announced for 2027", () => {
+  const dec = Date.UTC(2026, 11, 31, 23), jan = Date.UTC(2027, 0, 1);
+  for (const model of ["gemini-3.6-flash", "gemini-3.8-flash"]) {
+    close(costOf("gemini", model, tokens({ t: dec, input: 1000, cache_read: 1000, output: 1000 })), (750 + 75 + 3750) / 1e6);
+    close(costOf("gemini", model, tokens({ t: jan, input: 1000, cache_read: 1000, output: 1000 })), (1500 + 150 + 7500) / 1e6);
+  }
+  close(costOf("gemini", "gemini-4-carbon", tokens({ input: 1_000_000, cache_read: 1_000_000, output: 1_000_000 })), 24.2);
+  close(costOf("gemini", "gemini-4-neon", tokens({ input: 1_000_000, output: 1_000_000 })), 18);
+  close(costOf("gemini", "gemini-3-flash-preview", tokens({ input: 1_000_000, cache_read: 1_000_000, output: 1_000_000 })), 3.55);
+  // Gemini 3.1 Pro's higher price starts over 200,000 prompt tokens; Grok 4.7's at 200,000.
+  close(costOf("gemini", "gemini-3.1-pro-preview", tokens({ input: 200_000 })), 0.4);
+  close(costOf("gemini", "gemini-3.1-pro-preview", tokens({ input: 200_001 })), 200_001 * 4 / 1e6);
+  close(costOf("codex", "xai/grok-4.7", tokens({ input: 199_999 })), 199_999 * 2 / 1e6);
+  close(costOf("codex", "xai/grok-4.7", tokens({ input: 100_000, cache_read: 100_000, output: 1000 })), (400_000 + 100_000 + 12_000) / 1e6);
+  assert.equal(costOf("gemini", "constructor", tokens({ input: 1 })), null);
+});
+
 test("Haiku 5.5 prompts over 100,000 tokens, cache included, pay the higher prices", () => {
   close(costOf("claude", "haiku-5-5", tokens({ input: 50_000, cache_read: 40_000, output: 1000 })), (50_000 * 0.10 + 40_000 * 0.01 + 1000 * 0.50) / 1e6);
   close(costOf("claude", "haiku-5-5", tokens({ input: 50_000, cache_read: 60_000, output: 1000 })), (50_000 * 0.50 + 60_000 * 0.05 + 1000 * 2.50) / 1e6);

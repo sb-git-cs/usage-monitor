@@ -45,7 +45,9 @@ data class Provider(
         if (id == "x_subscription") return windows.firstOrNull { it.kind == "weekly" && it.usedPct != null }
         val numeric = windows.filter { it.usedPct != null && (id !in setOf("grok", "cursor") || it.kind != "credits") }
         if (numeric.isEmpty()) return null
-        val preferred = numeric.filter { it.kind == "five_hour" }.ifEmpty { numeric.filter { it.kind == "daily" } }.ifEmpty { numeric }
+        // A model's own 5h limit (Codex) never stands in for the plan's 5h window.
+        val preferred = numeric.filter { it.kind == "five_hour" && it.label == "5h" }
+            .ifEmpty { numeric.filter { it.kind == "five_hour" } }.ifEmpty { numeric.filter { it.kind == "daily" } }.ifEmpty { numeric }
         return preferred.maxByOrNull { it.usedPct ?: 0.0 }
     }
 }

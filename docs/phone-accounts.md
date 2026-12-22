@@ -1,7 +1,9 @@
 # Phone account connections
 
-Android shows **Claude Code, Codex, Gemini, Grok Build and Cursor**. Copilot is metered
-only on the computer.
+Android shows **Claude Code, Codex, Gemini, Grok Build and Cursor**, and **Windsurf, Kiro,
+Amp, OpenCode, Qwen Code and Kimi Code** from the paired computer's readings
+(`PlanReadings.COMPUTER_ONLY`: no phone sign-in, no direct reading). Copilot is metered only
+on the computer.
 
 ## Where each meter reads from
 

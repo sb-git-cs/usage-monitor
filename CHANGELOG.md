@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.21.0 — 2026-12-22
+
+- **Opus 5.6 and Sonnet 5.6 have a price.** Their tokens counted as unpriced, so cost totals left them out. Prices were also added for Gemini 3.8 Flash, Gemini 3 Flash Preview and the Gemini 4 models, for Grok 4.7 prompts of 200,000 tokens or more, and for the Gemini Flash prices that start on 1 January 2027. The table was checked against the providers' pages on 2026-12-22.
+- **Workflow agents count toward their session.** Claude Code keeps the transcripts of a workflow's agents in a deeper folder than other sub-agents, and token reports did not look there.
+- **More of the computer's tools on the phone.** Windsurf, Kiro, Amp, OpenCode, Qwen Code and Kimi Code now appear on Home and in the widgets when the paired computer reads them, with their saved accounts. They are read on the computer only. Hide any of them under Insights → Display preferences. Copilot stays on the computer.
+- **Phone alerts no longer repeat.** Providers report the same reset time with small differences, and each difference counted as a new window, so one warning could arrive several times. The same differences broke the lines in the phone's plan history.
+- **Phone meters follow the desktop's rules.** A plan shows 100% only once its limit is reached, Codex shows the plan's own 5-hour window instead of a single model's, and an alert about a reset on another day says which day.
+- **Report wording.** Costs under a cent read `<$0.01`, and usage just below a limit is no longer rounded up to 100%.
+
 ## 1.20.0 — 2026-12-16
 
 - **See estimated API costs by company and model.** Open **Insights → Models** for a USD total, each company's share of priced usage, and the models behind each subtotal. The same model used through multiple tools counts toward one company. Model details still show the tool that recorded the usage.

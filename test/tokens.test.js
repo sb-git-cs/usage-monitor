@@ -156,6 +156,28 @@ test("sessions are named by folder and title, split by model, and a sub-agent co
   assert.doesNotMatch(JSON.stringify(r), /SECRET|um-tokens|rollout-1|agent-a1/);
 });
 
+test("a workflow's agents count toward the session that ran it, and its journal does not", async (t) => {
+  const f = fixture(t), now = Date.now();
+  const project = path.join(f.claudeDir, "projects", "C--work-shop");
+  const run = path.join(project, "s1", "subagents", "workflows", "wf_1");
+  fs.mkdirSync(run, { recursive: true });
+  const row = (id, input) => JSON.stringify({ type: "assistant", timestamp: new Date(now - 1000).toISOString(), cwd: "C:\\work\\shop",
+    message: { id, model: "claude-opus-5-6", usage: { input_tokens: input, output_tokens: 0 } } });
+  fs.writeFileSync(path.join(project, "s1.jsonl"), row("m1", 1000));
+  fs.writeFileSync(path.join(project, "s1", "subagents", "agent-a.jsonl"), row("m2", 200));
+  fs.writeFileSync(path.join(run, "agent-b.jsonl"), row("m3", 30));
+  fs.writeFileSync(path.join(run, "agent-c.jsonl"), row("m4", 4));
+  fs.writeFileSync(path.join(run, "journal.jsonl"), row("copy", 9999));
+  // Nothing below other folders of a session is a transcript.
+  fs.mkdirSync(path.join(project, "s1", "tool-results", "x", "y"), { recursive: true });
+  fs.writeFileSync(path.join(project, "s1", "tool-results", "x", "y", "agent-z.jsonl"), row("other", 5555));
+  const r = await scanTokens({ ...f, now });
+  assert.equal(r.summary.total, 1234);
+  assert.equal(r.by_session.length, 1);
+  assert.equal(r.by_session[0].agents, 3);
+  assert.equal(r.summary.unpriced, 0);
+});
+
 test("tokens of a model without a list price are counted but not priced", async (t) => {
   const f = fixture(t), now = Date.now();
   fs.writeFileSync(path.join(f.claudeDir, "projects", "x.jsonl"), JSON.stringify({ type: "assistant", timestamp: new Date(now - 1000).toISOString(),

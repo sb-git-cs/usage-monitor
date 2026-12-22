@@ -89,8 +89,8 @@ and after an app update or reboot. With **Show network speed** enabled, they als
 every minute while its service runs. Android can delay background jobs to save battery.
 Computer plan meters require the paired computer to be reachable; otherwise linked or
 phone sign-ins read usage directly, or the last reading is marked cached. Opening the app is not required for
-scheduled refreshes. Copilot is excluded from mobile readings and widgets; Codex
-remains available alongside Claude, Gemini, Grok and Cursor.
+scheduled refreshes. Windsurf, Kiro, Amp, OpenCode, Qwen Code and Kimi Code are shown
+from the computer's readings only. Copilot is excluded from mobile readings and widgets.
 
 ## Home and accounts
 

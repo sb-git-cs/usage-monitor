@@ -5,7 +5,7 @@
 //   https://developers.openai.com/api/docs/pricing
 //   https://ai.google.dev/gemini-api/docs/pricing
 //   https://docs.grok.com/developers/models/grok-4.7
-const PRICES_CHECKED = "2026-12-16";
+const PRICES_CHECKED = "2026-12-22";
 
 // Claude: [input, 5-minute cache write, 1-hour cache write, cache read, output].
 const CLAUDE = Object.create(null);
@@ -13,13 +13,13 @@ const claude = (names, rates, extra = {}) => { for (const n of names) CLAUDE[n] 
 claude(["fable-5-2", "mythos-5-2"], [8, 10, 16, 0.20, 40], { fast: [16, 80], geo: true });
 claude(["fable-5-1", "mythos-5-1"], [10, 12.5, 20, 0.25, 50], { geo: true });
 claude(["fable-5", "mythos-5"], [10, 12.5, 20, 1, 50], { geo: true });
-claude(["opus-5-5"], [4, 5, 8, 0.20, 20], { fast: [8, 40], geo: true });
+claude(["opus-5-6", "opus-5-5"], [4, 5, 8, 0.20, 20], { fast: [8, 40], geo: true });
 claude(["opus-5"], [5, 6.25, 10, 0.50, 25], { fast: [10, 50], geo: true });
 claude(["opus-4-8"], [5, 6.25, 10, 0.50, 25], { fast: [10, 50], geo: true });
 claude(["opus-4-7", "opus-4-6"], [5, 6.25, 10, 0.50, 25], { geo: true });
 claude(["opus-4-5"], [5, 6.25, 10, 0.50, 25]);
 claude(["opus-4-1", "opus-4"], [15, 18.75, 30, 1.50, 75]);
-claude(["sonnet-5-5"], [2, 2.5, 4, 0.10, 10], { geo: true });
+claude(["sonnet-5-6", "sonnet-5-5"], [2, 2.5, 4, 0.10, 10], { geo: true });
 claude(["sonnet-5"], [2, 2.5, 4, 0.20, 10], { geo: true });
 claude(["sonnet-4-6"], [3, 3.75, 6, 0.30, 15], { geo: true });
 claude(["sonnet-4-5", "sonnet-4"], [3, 3.75, 6, 0.30, 15]);
@@ -29,6 +29,8 @@ claude(["haiku-4-5"], [1, 1.25, 2, 0.10, 5]);
 
 // OpenAI: [input, cached input, cache write (shortest retention), output]; null write: written tokens
 // are plain input. A request whose prompt is over 272,000 tokens pays the long row where one exists.
+// Models OpenAI has since taken off its page (gpt-5, its mini and nano, the 5.1 and 5.2 Codex ones)
+// keep the last price it listed.
 const OPENAI = Object.create(null);
 const openai = (name, rates, long = null) => { OPENAI[name] = { rates, long: long && { over: 272_000, rates: long } }; };
 openai("gpt-6.3-astra", [8, 0.40, 10, 40], [16, 0.80, 20, 60]);
@@ -87,15 +89,20 @@ function modelIdentity(provider, model) {
   return { company: "Unidentified", key: raw || "Unknown model" };
 }
 
-// Text input, cached input and output, in USD per million tokens.
-const OTHER = new Map([
-  ["gemini-3.1-pro-preview", [2, 0.20, 12]],
-  ["gemini-3.1-pro-preview-customtools", [2, 0.20, 12]],
-  ["gemini-3.1-flash-lite", [0.25, 0.025, 1.50]],
-  ["gemini-3.5-flash-lite", [0.30, 0.03, 2.50]],
-  ["gemini-3.6-flash", [0.75, 0.075, 3.75]],
-  ["grok-4.7", [2, 0.50, 6]],
-]);
+// Google and xAI: [text input, cached input, output]. long: prompts of at least `from` tokens;
+// later: prices already announced for responses from that time on.
+const OTHER = Object.create(null);
+const other = (names, rates, extra = {}) => { for (const n of names) OTHER[n] = { rates, ...extra }; };
+const FLASH_2027 = { from: Date.UTC(2027, 0, 1), rates: [1.50, 0.15, 7.50] };
+other(["gemini-4-carbon"], [4, 0.20, 20]);
+other(["gemini-4-neon"], [3, 0.15, 15]);
+other(["gemini-4-hydrogen", "gemini-helium"], [1.50, 0.075, 7.50]);
+other(["gemini-3.8-flash", "gemini-3.6-flash"], [0.75, 0.075, 3.75], { later: FLASH_2027 });
+other(["gemini-3.5-flash-lite"], [0.30, 0.03, 2.50]);
+other(["gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools"], [2, 0.20, 12], { long: { from: 200_001, rates: [4, 0.40, 18] } });
+other(["gemini-3.1-flash-lite"], [0.25, 0.025, 1.50]);
+other(["gemini-3-flash-preview"], [0.50, 0.05, 3]);
+other(["grok-4.7"], [2, 0.50, 6], { long: { from: 200_000, rates: [4, 1, 12] } });
 
 // USD for one model response, or null when the model has no list price. item: the token fields of
 // tokens.js (input uncached, cache_read, cache_write, cache_write_1h within it, output), plus speed and geo.
@@ -122,11 +129,10 @@ function costOf(provider, model, item) {
     const [input, cached, write, output] = p.long && prompt > p.long.over ? p.long.rates : p.rates;
     return (item.input * input + item.cache_read * cached + item.cache_write * (write ?? input) + item.output * output) / 1e6;
   }
-  if (!OTHER.has(key)) return null;
-  let rates = OTHER.get(key);
-  if (key.startsWith("gemini-3.1-pro-preview") && prompt > 200_000) rates = [4, 0.40, 18];
-  if (key === "gemini-3.6-flash" && item.t >= Date.UTC(2027, 0, 1)) rates = [1.50, 0.15, 7.50];
-  const [input, cached, output] = rates;
+  const p = OTHER[key];
+  if (!p) return null;
+  const [input, cached, output] = p.long && prompt >= p.long.from ? p.long.rates
+    : p.later && item.t >= p.later.from ? p.later.rates : p.rates;
   return ((item.input + item.cache_write) * input + item.cache_read * cached + item.output * output) / 1e6;
 }
 

@@ -156,9 +156,9 @@ function letter(id) {
 function shortModel(id) {
   if (typeof id !== "string" || !id.trim()) return "";
   const s = id.trim().replace(/^models\//, "").replace(/-\d{8}$/, "").replace(/^claude-/, "");
-  let m = /^(opus|sonnet|haiku|fable)-(\d+)-(\d+)/i.exec(s);
+  let m = /^(opus|sonnet|haiku|fable|mythos)-(\d+)-(\d+)/i.exec(s);
   if (m) return `${m[1].toLowerCase()} ${m[2]}.${m[3]}`;
-  m = /^(opus|sonnet|haiku|fable)-(\d+)/i.exec(s);
+  m = /^(opus|sonnet|haiku|fable|mythos)-(\d+)/i.exec(s);
   if (m) return `${m[1].toLowerCase()} ${m[2]}`;
   m = /^gpt-(\d+(?:\.\d+)?)-codex/i.exec(s);
   if (m) return `gpt-${m[1]}`;

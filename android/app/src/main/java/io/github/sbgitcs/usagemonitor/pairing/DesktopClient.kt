@@ -3,6 +3,7 @@ package io.github.sbgitcs.usagemonitor.pairing
 import android.os.Build
 import io.github.sbgitcs.usagemonitor.data.PairedComputer
 import io.github.sbgitcs.usagemonitor.data.Settings
+import io.github.sbgitcs.usagemonitor.direct.PlanReadings
 import io.github.sbgitcs.usagemonitor.net.BoundedHttp
 import org.json.JSONObject
 import java.io.IOException
@@ -91,7 +92,7 @@ class DesktopClient(private val settings: Settings) {
 
     /** Asks the computer to use a saved sign-in, or to open that tool's sign-in. The computer confirms it. */
     fun switchAccount(provider: String, accountId: String?) {
-        if (provider !in setOf("claude", "codex", "gemini", "grok", "cursor")) throw IOException("Unknown tool.")
+        if (provider !in PlanReadings.MOBILE && provider !in PlanReadings.COMPUTER_ONLY) throw IOException("Unknown tool.")
         if (!accountId.isNullOrEmpty() && !accountId.matches(Regex("^[A-Za-z0-9_.:@-]{1,200}$"))) throw IOException("Unknown account.")
         val computer = settings.computer ?: throw NotPairedException()
         val path = if (accountId.isNullOrEmpty()) "/v1/account/$provider" else "/v1/account/$provider/$accountId"

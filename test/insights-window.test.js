@@ -195,6 +195,7 @@ test("the report names the requested period and omits the unit when no budget li
   assert.match(day, /0\.42 GB \/ No limit set\n/);
   assert.match(generateReport({ days: 14, tokens: null, budget: { used: 0, limit: 5e9 } }), /Period: 14 days \|[^\n]*\n[\s\S]*0 GB \/ 5\.00 GB/);
   const named = generateReport({ days: 7, burn: [{ provider: "claude", label: "5h", used: 50, burn_rate: 2, safe_rate: 10, hours_to_reset: 3, status: "sustainable" }] });
+  assert.match(generateReport({ days: 7, burn: [{ provider: "claude", label: "5h", used: 99.7, burn_rate: 2, status: "critical" }] }), /\(5h\) \| 99% \|/, "not full until it is");
   assert.match(named, /\| Claude Code \(5h\) \| 50% \| 2%\/h \| 10%\/h \| 3h \| On pace \|/);
 });
 
@@ -226,4 +227,6 @@ test("the report shows each session's tokens and cost per model, and the totals 
   assert.match(report, /\| \| \| \| mystery \| 2 \| 1,000 \| — \|\n\| \| \| \| \*Session total\* \| 2 \| 2,500 \| \$1\.25\* \|/);
   assert.match(report, /\| Claude Code · session abcdef12 \| api \|/);
   assert.match(report, /checked 2026-11-17/);
+  const cents = generateReport({ days: 7, tokens: { summary: { ...counts(10, 0.004), cache_efficiency_pct: 0, avg_turn_tokens: 5, sessions: 1 }, by_model: [], by_session: [] } });
+  assert.match(cents, /API-equivalent cost\*\*: <\$0\.01 over 1 session, at/);
 });

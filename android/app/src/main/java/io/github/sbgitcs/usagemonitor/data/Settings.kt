@@ -216,6 +216,10 @@ class Settings(context: Context) {
     /** Alert keys already notified, with when; old ones are dropped after 40 days. */
     fun alreadyFired(key: String): Boolean = fired().has(key)
 
+    /** The same for a key ending in a window's reset time, which providers repeat with a little jitter. */
+    fun alreadyFired(prefix: String, resetsAt: Long): Boolean = fired().keys().asSequence()
+        .any { it.startsWith(prefix) && InsightHistory.sameReset(it.removePrefix(prefix), resetsAt.toString()) }
+
     fun markFired(key: String, now: Long = System.currentTimeMillis()) {
         val all = fired()
         all.put(key, now)

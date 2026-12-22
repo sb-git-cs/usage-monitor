@@ -70,7 +70,7 @@ class DesktopClientTest {
                         key = used
                         next = null
                     }
-                    val plain = when (path) {
+                    val plain = if (path.startsWith("/v1/account/")) JSONObject().put("ok", true) else when (path) {
                         "/v1/ping" -> JSONObject().put("ok", true).put("name", "Studio PC")
                         "/v1/rekey" -> JSONObject().put("ok", true).put("key", b64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it); next = it }))
                         else -> JSONObject().put("v", 1).put("providers", JSONArray())
@@ -143,6 +143,18 @@ class DesktopClientTest {
         client.refresh()
         assertEquals(2, pc.rekeyRequests())
         assertNotNull("the refresh itself works", settings.snapshotJson)
+    }
+
+    @Test fun anAccountCanBeSwitchedForEveryToolThePhoneShowsAndNoOther() {
+        val pc = computer(rekeys = false)
+        val client = DesktopClient(Settings(RuntimeEnvironment.getApplication()))
+        client.pair(pc.info())
+        pc.requests.clear()
+        client.switchAccount("claude", "user-1")
+        client.switchAccount("kimi", null)
+        assertEquals(listOf("POST /v1/account/claude/user-1 current", "POST /v1/account/kimi current"), pc.requests)
+        for (tool in listOf("copilot", "x_subscription", "../snapshot")) assertThrows(java.io.IOException::class.java) { client.switchAccount(tool, null) }
+        assertEquals("an unknown tool is refused before anything is sent", 2, pc.requests.size)
     }
 
     @Test fun aWrongClockIsNotReportedAsAnUnpairedPhone() {
