@@ -8,6 +8,7 @@
 - **Phone alerts no longer repeat.** Providers report the same reset time with small differences, and each difference counted as a new window, so one warning could arrive several times. The same differences broke the lines in the phone's plan history.
 - **Phone meters follow the desktop's rules.** A plan shows 100% only once its limit is reached, Codex shows the plan's own 5-hour window instead of a single model's, and an alert about a reset on another day says which day.
 - **Report wording.** Costs under a cent read `<$0.01`, and usage just below a limit is no longer rounded up to 100%.
+- **Build tools:** `plist`, used only by the packaging tools, was updated for a new security advisory. The app does not ship or use it.
 
 ## 1.20.0 — 2026-12-16
 
