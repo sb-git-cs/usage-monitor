@@ -8,7 +8,7 @@
 // never holds up a hardware sample.
 //   sys   "sample" | "sample storage" | "battery"                       -> one JSON line each
 //   sess  {"op":"scan"|"peek"|"screen"|"type", ...}                      -> one JSON line each
-//   cred  {"op":"read","target":..} | {"op":"write","target":..,"text":..} -> one JSON line each
+//   cred  read, write or replace a matching credential -> one JSON line each
 //   bar   "watch" | "own <hwnd> <own> <capture> <apppid>" | "probe" | "stop"
 //         -> "shown=0|1" when the taskbar slides away or back, "layout=<json>" every 8 s and on change
 // The process ends when stdin closes, so it never outlives the app.
@@ -766,31 +766,57 @@ static class Credentials {
     if (string.IsNullOrEmpty(target)) { result["error"] = "no target"; return Json.Write(result); }
     if (op == "read") result["text"] = Read(target);
     else if (op == "write") result["ok"] = Write(target, Json.Str(req, "text") ?? "");
+    else if (op == "replace") {
+      // Recheck in the credential lane immediately before writing. A queued account
+      // switch or sign-out must win over a delayed OAuth response.
+      string expected = Json.Str(req, "expected");
+      string text = Json.Str(req, "text");
+      result["ok"] = !string.IsNullOrEmpty(expected) && !string.IsNullOrEmpty(text)
+        && Replace(target, expected, text);
+    }
     else result["error"] = "unknown request";
     return Json.Write(result);
+  }
+
+  static string BlobText(CREDENTIAL cred) {
+    if (cred.CredentialBlobSize <= 0 || cred.CredentialBlob == IntPtr.Zero) return null;
+    byte[] bytes = new byte[cred.CredentialBlobSize];
+    Marshal.Copy(cred.CredentialBlob, bytes, 0, cred.CredentialBlobSize);
+    return Encoding.UTF8.GetString(bytes);
   }
 
   static string Read(string target) {
     IntPtr p;
     if (!CredReadW(target, 1 /* CRED_TYPE_GENERIC */, 0, out p)) return null;
     try {
+      return BlobText((CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL)));
+    } finally { CredFree(p); }
+  }
+
+  static bool Replace(string target, string expected, string text) {
+    IntPtr p;
+    if (!CredReadW(target, 1, 0, out p)) return false;
+    try {
+      // Preserve the CLI's user name, persistence, comments and attributes. Any
+      // attributes still point into the original allocation until CredFree.
       CREDENTIAL cred = (CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL));
-      if (cred.CredentialBlobSize <= 0 || cred.CredentialBlob == IntPtr.Zero) return null;
-      byte[] bytes = new byte[cred.CredentialBlobSize];
-      Marshal.Copy(cred.CredentialBlob, bytes, 0, cred.CredentialBlobSize);
-      return Encoding.UTF8.GetString(bytes);
+      return BlobText(cred) == expected && WriteBlob(cred, text);
     } finally { CredFree(p); }
   }
 
   static bool Write(string target, string text) {
-    byte[] bytes = Encoding.UTF8.GetBytes(text);
     CREDENTIAL cred = new CREDENTIAL();
     cred.Type = 1;
     cred.TargetName = target;
-    cred.CredentialBlobSize = bytes.Length;
-    cred.CredentialBlob = Marshal.AllocHGlobal(Math.Max(1, bytes.Length));
     cred.Persist = 2; // CRED_PERSIST_LOCAL_MACHINE
     cred.UserName = Environment.UserName;
+    return WriteBlob(cred, text);
+  }
+
+  static bool WriteBlob(CREDENTIAL cred, string text) {
+    byte[] bytes = Encoding.UTF8.GetBytes(text);
+    cred.CredentialBlobSize = bytes.Length;
+    cred.CredentialBlob = Marshal.AllocHGlobal(Math.Max(1, bytes.Length));
     try {
       Marshal.Copy(bytes, 0, cred.CredentialBlob, bytes.Length);
       return CredWriteW(ref cred, 0);

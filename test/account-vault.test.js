@@ -137,3 +137,22 @@ test("a Gemini sign-in kept in Credential Manager is saved from there and writte
   const readOnly = harness(disk, keychain, { readCredential: credentials.readCredential });
   assert.equal((await readOnly.vault.activate("gemini", "bob@example.com")).ok, false);
 });
+
+test("saving the AGY account never captures or replaces a separate Gemini CLI login", async () => {
+  const agy = JSON.stringify({ token: { access_token: "agy" } });
+  const separate = JSON.stringify({ access_token: "other" });
+  for (const credential of [null, { token: { access_token: "windows" } }]) {
+    const writes = [];
+    const { vault, disk } = harness({ [geminiOAuth]: separate, [geminiToken]: agy }, keychain, {
+      readCredential: async () => credential,
+      writeCredential: async (_target, text) => { writes.push(JSON.parse(text)); return true; },
+    });
+    await vault.capture("gemini", { id: "agy@example.com" });
+    disk[geminiOAuth] = "new Gemini CLI login";
+    disk[geminiToken] = "new AGY login";
+    assert.deepEqual(await vault.activate("gemini", "agy@example.com"), { ok: true });
+    assert.equal(disk[geminiOAuth], "new Gemini CLI login");
+    assert.equal(disk[geminiToken], credential ? "new AGY login" : agy);
+    assert.deepEqual(writes, credential ? [credential] : []);
+  }
+});

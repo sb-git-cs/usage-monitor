@@ -231,6 +231,22 @@ test("a Gemini sign-in without an ID token is named by what the usage reader lea
   assert.equal(JSON.stringify(known.accounts.list()).includes("antigravity-access"), false);
 });
 
+test("a CLI-managed AGY login is shown as signed in without copying it to the vault", async () => {
+  let checks = 0;
+  const { accounts, vault } = harness({}, null, { gemini: {
+    cliStatus: async () => { checks++; return { signedIn: true, email: "agy@example.com" }; },
+  } });
+  await accounts.refresh({}, (id) => id !== "gemini");
+  assert.equal(checks, 0);
+  const row = (await accounts.refresh({})).find((r) => r.id === "gemini");
+  assert.equal(row.account, "agy@example.com");
+  assert.equal(row.signed_in, true);
+  assert.equal(row.cli_managed, true);
+  assert.equal(row.login_command, "agy login");
+  assert.equal((await accounts.keep("gemini")).ok, false);
+  assert.deepEqual(vault.tools.gemini, []);
+});
+
 test("keeping a sign-in saves it now and says what happened", async () => {
   const files = { [claudeJson]: JSON.stringify({ oauthAccount: { emailAddress: "alice@example.com" } }) };
   const { accounts, vault } = harness(files, null);

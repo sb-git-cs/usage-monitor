@@ -814,7 +814,7 @@ function resumeSession(key) {
   if (running) return { ok: false, error: `${where} is still open in a terminal.` };
   const command = resumeCommand(entry);
   if (!command) return { ok: false, error: `Can't resume ${entry.label} sessions.` };
-  if (!cliOnPath(command.file)) return { ok: false, error: `${entry.label} isn't installed on this computer.` };
+  if (!cliOnPath(command.file, { fresh: true })) return { ok: false, error: `${entry.label} isn't installed on this computer.` };
   // Some tools only find a session from its own folder, so an unknown folder is not guessed.
   if (!entry.cwd) return { ok: false, error: "Its folder isn't known, so it can't be reopened." };
   if (!fs.existsSync(entry.cwd)) return { ok: false, error: `Its folder no longer exists: ${entry.cwd}` };
@@ -919,7 +919,7 @@ function buildMenu() {
         sendSettings();
       },
     },
-    { label: "Refresh now", click: () => poll && poll.refresh() },
+    { label: "Refresh now", click: refreshNow },
     // "&" starts a shortcut in a Windows menu label; a doubled one shows the character.
     { label: last ? `Resume last session: ${last.label} · ${last.name}`.replaceAll("&", "&&") : "Resume last session", enabled: !!last, click: resumeLastSession },
     {
@@ -1106,6 +1106,11 @@ function providerOn(id) {
   return id === "x_subscription" ? on.grok !== false || on.cursor !== false : on[id] !== false;
 }
 
+function refreshNow() {
+  if (providerOn("gemini")) gemini.requestRefresh();
+  return poll && poll.refresh();
+}
+
 function present(snapshot) {
   if (!snapshot) return snapshot;
   const providers = consolidate((snapshot.providers || []).map((provider) => accounts.decorate(provider)), snapshot.subscription_regime);
@@ -1117,15 +1122,19 @@ const ACCOUNT_TOOLS = Object.keys(accounts.TOOLS);
 // After "Add account" the tool's files are read every 10 s for three minutes, so the new
 // sign-in shows up in the list soon after it is done instead of at the next minute.
 let signInWatch = null;
-function watchForSignIn() {
+function watchForSignIn(provider) {
   if (signInWatch) clearInterval(signInWatch);
+  const account = () => accounts.list().find((row) => row.id === provider)?.account_id;
+  const original = account();
   const until = Date.now() + 3 * 60_000;
   signInWatch = setInterval(() => {
-    if (Date.now() > until) {
+    const current = account();
+    if (Date.now() > until || !providerOn(provider) || (current && current !== original)) {
       clearInterval(signInWatch);
       signInWatch = null;
       return;
     }
+    if (provider === "gemini") gemini.requestRefresh();
     refreshAccounts();
   }, 10_000);
 }
@@ -1157,15 +1166,16 @@ async function beginAccountSwitch(provider, accountId) {
   const spec = accounts.TOOLS[provider];
   const command = { label: spec.label, title: `${spec.label} sign-in`, file: spec.file, args: spec.args };
   let launched = { ok: false };
-  if (cliOnPath(spec.file)) {
+  if (cliOnPath(spec.file, { fresh: true })) {
     try {
       launched = godmodeLaunch.open(provider, { command });
     } catch (err) {
       launched = { ok: false, error: err && err.message };
     }
   }
-  watchForSignIn();
+  watchForSignIn(provider);
   if (launched.ok) {
+    if (row?.cli_managed) return { ok: true, view: settingsView(), message: `A terminal opened with "${row.login_command}". Usage Monitor will follow the account you choose in Antigravity.` };
     return { ok: true, view: settingsView(), message: `A terminal opened with "${row ? row.login_command : spec.file}". Your current ${spec.label} account stays saved; the new one is added here once you have signed in.` };
   }
   const opened = await accounts.openLogin(provider);
@@ -1678,7 +1688,7 @@ function createChips() {
 function wireIpc() {
   // Changes with effects beyond the widgets (network port, updates, typing into terminals) come only from the flyout.
   const fromFlyout = (e) => !!(flyout && !flyout.isDestroyed() && e.sender === flyout.webContents);
-  ipcMain.on("usage://refresh", () => poll && poll.refresh());
+  ipcMain.on("usage://refresh", refreshNow);
   ipcMain.on("usage://drag-begin", (e, sx, sy) => {
     if (!Number.isFinite(sx) || !Number.isFinite(sy)) return;
     const win = BrowserWindow.fromWebContents(e.sender);
@@ -1913,7 +1923,7 @@ if (!gotLock) {
     insightsWindow.init({ cfg, insights, providerOn, historyFile: path.join(cacheDir(), "token-history.json"), battery: batteryHistory, snapshot: () => latest, network: () => netUsage.summary(),
       sessions: () => latestSessions, resume: resumeSession,
       save: () => { const saved = config.save(cfg); applyTheme(); broadcastPrefs(); sendSettings(); if (latest) broadcast(latest); return saved; },
-      refresh: () => poll && poll.refresh(), openNetwork: () => netUsage.openWindow(), openSettings,
+      refresh: refreshNow, openNetwork: () => netUsage.openWindow(), openSettings,
       // The combined X Subscription signs in through whichever tool reads its shared pool.
       login: (id) => beginAccountSwitch(id === "x_subscription" ? (latest?.providers.find((p) => p.id === id)?.pool_reader || "grok") : id) });
     nativeTheme.on("updated", () => broadcastPrefs());
@@ -2025,8 +2035,7 @@ if (!gotLock) {
     }
     refreshAccounts();
     poll = poller.start(cfg, (snap) => {
-      const { snapshot: fresh } = applyLocalResets(snap);
-      const identified = present(fresh);
+      const identified = present(snap);
       history.record(identified);
       insights.record(identified);
       const snapshot = history.annotate(identified);
@@ -2040,7 +2049,7 @@ if (!gotLock) {
         onEvent: (title, body, delivery, provider) => insights.event(title, body, delivery, provider),
         onClick: () => showFlyout(),
       });
-    });
+    }, (partial) => broadcast(present(partial)));
     sessionWatch = sessions.start({ getConfig: () => cfg, snapshot: () => latest, onChange: broadcastSessions, onResume: sessionResumed, sessionLog });
 
     setInterval(() => {

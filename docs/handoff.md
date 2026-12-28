@@ -2,7 +2,15 @@
 
 ## Objective
 
-Current work (2026-12-22), release 1.23.0: the owner agreed to "longer history", saved daily totals so reports go back further than the tools keep their logs.
+## Release 1.24.0 — 2026-12-28
+
+- The Gemini meter recognizes a CLI-managed Antigravity login. `src/agy-cli.js` shares the noninteractive status and usage commands between concurrent requests. A reading lasts up to 30 seconds or the next quota reset. Manual refresh checks the current account immediately. No CLI token is copied to the vault or a phone.
+- Older AGY sign-ins renew within a minute of expiry or once on an HTTP 401. The desktop and a paired phone share the request. The original login is checked before writing a rotated token. The Windows helper checks the value again before replacement and preserves credential metadata. Set `adapters.gemini.refresh_tokens` to `false` to disable renewal and the usage command.
+- The first poll shows completed meters early. Only the complete snapshot feeds history and alerts. Repeated polls share HTTP connections, cache executable presence and Gemini project metadata, and combine concurrent Cursor dashboard requests for the same token.
+- Run `node scripts/benchmark-polling.js [path-to-src]` for synthetic comparisons. On Windows, 12 polls over 24 empty PATH directories dropped from 17,280 to 1,440 file probes. Gemini API calls dropped from 72 to 50, and 12 consecutive loopback reads used one connection. With one provider delayed by 1.2 seconds, the first meter appeared after about 0.2 seconds.
+- The signed-in Windows CLI returned both Gemini quota windows. Expiry, revocation, rotation, overlapping requests and account changes were tested with synthetic logins.
+
+Release 1.23.0 (2026-12-22) added saved daily totals so reports go back further than the tools keep their logs.
 - **`src/token-history.js`:** runs in the token report process and passes on `tokens.js`'s functions, so `insights-window.js` requires only this module. `token-history.json` (under `cacheDir()`, version 1) has a row per day, tool, session and model, and per tool when it was last read and which day ranges are complete (`covered`). `update` reads from the day before the last reading (90 days the first time, or when `PRICES_CHECKED` changes) and replaces whole days per tool, unless the new day has fewer tokens, which means logs were deleted. A damaged file is renamed to `.damaged`; a file from a newer version is never written.
 - **Complete days:** from the first reading on, and before it only as far back as Claude's `cleanupPeriodDays` (default 30). A reading with skipped or truncated logs marks nothing complete. `comparison` needs both periods complete and leaves out today (`savedRange` in `src/report-period.js`). `previousTotals` uses it when `scanPrevious` answers `history`, so 30 days is compared after about 60 saved days.
 - **Shared report:** `summarise` was split out of `scanTokens`; saved rows are items with a `date`, `turns` and `unpriced`. They have no hour, so History's hours of the day always come from the logs.

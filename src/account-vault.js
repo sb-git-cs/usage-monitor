@@ -8,6 +8,7 @@ const fs = require("fs");
 const path = require("path");
 const { createHash } = require("crypto");
 const paths = require("./paths");
+const { WINCRED_TARGET, tokenBlock } = require("./agy-login");
 
 const TOOLS = ["claude", "codex", "gemini", "cursor"];
 const ACCOUNT_ID = /^[A-Za-z0-9_.:@-]{1,200}$/;
@@ -22,7 +23,7 @@ function file() {
 }
 
 // Gemini (Antigravity) on Windows keeps its sign-in in Credential Manager rather than a file.
-const WINCRED_TARGETS = { gemini: "gemini:antigravity" };
+const WINCRED_TARGETS = { gemini: WINCRED_TARGET };
 let credentials = { read: null, write: null };
 
 // Encryption is optional: without it the copies are as protected as the CLI's own files.
@@ -124,21 +125,27 @@ function claudeConfig() {
 // when the tool keeps it there; null when there is none.
 async function snapshot(tool) {
   const files = [];
-  for (const target of sources(tool)) {
-    const text = readText(target);
-    if (text != null) files.push({ path: target, text });
-  }
   const extra = {};
-  if (!files.length && WINCRED_TARGETS[tool] && credentials.read) {
+  if (WINCRED_TARGETS[tool] && credentials.read) {
     let blob = null;
     try {
       blob = await credentials.read(WINCRED_TARGETS[tool]);
     } catch {
       blob = null;
     }
-    if (blob && typeof blob === "object") extra.wincred = { target: WINCRED_TARGETS[tool], text: JSON.stringify(blob) };
+    if (tokenBlock(blob)) return { files, wincred: { target: WINCRED_TARGETS[tool], text: JSON.stringify(blob) } };
   }
-  if (!files.length && !extra.wincred) return null;
+  for (const target of sources(tool)) {
+    const text = readText(target);
+    if (text == null) continue;
+    // AGY and Gemini CLI can be logged in to different Google accounts.
+    if (tool === "gemini") {
+      try { if (!tokenBlock(JSON.parse(text))) continue; } catch { continue; }
+    }
+    files.push({ path: target, text });
+    if (tool === "gemini") break;
+  }
+  if (!files.length) return null;
   if (tool === "claude") {
     try {
       const acct = JSON.parse(readText(claudeConfig()) || "{}").oauthAccount;

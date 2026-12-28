@@ -64,13 +64,47 @@ function mergeWithCache(fresh, cached) {
   return fresh;
 }
 
-async function collect(cfg) {
+function snapshotOf(cfg, results) {
+  return applyLocalResets({
+    generated_at: new Date().toISOString(),
+    poll_interval_secs: cfg.poll_interval_secs || 5,
+    subscription_regime: regime(cfg.subscription_regime),
+    providers: results.filter((p) => p && !(OPTIONAL_PROVIDERS.has(p.id) && p.status?.state === "not_installed")),
+  }).snapshot;
+}
+
+// At startup, show meters as they arrive without waiting for a slow CLI or
+// provider. Batch nearby completions and only save/alert on the finished poll.
+async function readAll(cfg, onPreview, read) {
+  const enabled = PROVIDERS.filter(({ id }) => cfg.providers_enabled?.[id] !== false);
+  if (!onPreview) return Promise.all(enabled.map(read));
+  const partial = enabled.map(({ id, displayName }) => OPTIONAL_PROVIDERS.has(id) ? null : {
+    id, display_name: displayName, status: { state: "unknown", hint: "Reading…" }, windows: [], source: "none",
+  });
+  let timer;
+  try {
+    return await Promise.all(enabled.map(async (provider, i) => {
+      const result = await read(provider);
+      partial[i] = result;
+      timer ||= setTimeout(() => {
+        timer = null;
+        try { onPreview(snapshotOf(cfg, partial)); }
+        catch (err) { console.error("poll preview failed", err.message); }
+      }, 200);
+      return result;
+    }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function collect(cfg, onPreview) {
   const previous = cache.loadSnapshot();
   const prevById = {};
   for (const p of (previous && previous.providers) || []) prevById[p.id] = p;
 
-  const results = await Promise.all(
-    PROVIDERS.filter(({ id }) => cfg.providers_enabled?.[id] !== false).map(async ({ id }) => {
+  const results = await readAll(
+    cfg, onPreview, async ({ id }) => {
       // The X Subscription setting only changes what Grok and Cursor read; other plans keep their
       // cache and history when it is switched.
       const selected = ["grok", "cursor"].includes(id) ? regime(cfg.subscription_regime) : "legacy";
@@ -126,35 +160,29 @@ async function collect(cfg) {
         };
         return mergeWithCache(failed, scope ? previous?.cached_readings?.[`${id}|${scope}`] || (prevById[id]?.cache_scope === scope ? prevById[id] : null) : null);
       }
-    })
+    }
   );
-
-  const snapshot = {
-    generated_at: new Date().toISOString(),
-    poll_interval_secs: cfg.poll_interval_secs || 5,
-    subscription_regime: regime(cfg.subscription_regime),
-    providers: results.filter((provider) => {
-      const state = provider.status && provider.status.state;
-      return !(OPTIONAL_PROVIDERS.has(provider.id) && state === "not_installed");
-    }),
-  };
-  const { snapshot: next } = applyLocalResets(snapshot);
+  const next = snapshotOf(cfg, results);
   try { cache.saveSnapshot(next, previous); } catch (err) { console.error("cache write failed", err.message); }
   return next;
 }
 
-function pollOnce(cfg) {
-  const key = JSON.stringify([regime(cfg.subscription_regime), cfg.accounts || {}, cfg.providers_enabled || {}]);
-  if (activePoll && activeKey !== key) return activePoll.then(() => pollOnce(cfg));
+function selectionKey(cfg) {
+  return JSON.stringify([regime(cfg.subscription_regime), cfg.accounts || {}, cfg.providers_enabled || {}]);
+}
+
+function pollOnce(cfg, onPreview) {
+  const key = selectionKey(cfg);
+  if (activePoll && activeKey !== key) return activePoll.then(() => pollOnce(cfg, onPreview));
   if (!activePoll) {
     activeKey = key;
     const captured = { ...cfg, accounts: { ...cfg.accounts }, providers_enabled: { ...cfg.providers_enabled } };
-    activePoll = collect(captured).finally(() => { activePoll = null; activeKey = null; });
+    activePoll = collect(captured, onPreview).finally(() => { activePoll = null; activeKey = null; });
   }
   return activePoll;
 }
 
-function start(cfg, onSnapshot) {
+function start(cfg, onSnapshot, onPreview) {
   let timer = null;
   let inflight = false;
   let stopped = false;
@@ -166,10 +194,15 @@ function start(cfg, onSnapshot) {
     if (inflight) { requested = true; return; }
     inflight = true;
     try {
-      const selected = JSON.stringify([regime(cfg.subscription_regime), cfg.accounts || {}, cfg.providers_enabled || {}]);
-      const snap = await pollOnce(cfg);
-      if (!stopped && selected === JSON.stringify([regime(cfg.subscription_regime), cfg.accounts || {}, cfg.providers_enabled || {}])) onSnapshot(snap);
-      else requested = true;
+      const selected = selectionKey(cfg);
+      const current = () => !stopped && selected === selectionKey(cfg);
+      const snap = await pollOnce(cfg, onPreview && ((partial) => {
+        if (current()) onPreview(partial);
+      }));
+      if (current()) {
+        onPreview = null;
+        onSnapshot(snap);
+      } else requested = true;
     } catch (err) {
       console.error("poll failed", err.message);
     } finally {
@@ -181,7 +214,8 @@ function start(cfg, onSnapshot) {
   function arm() {
     if (timer) clearInterval(timer);
     const secs = cfg.poll_interval_secs || 5;
-    timer = setInterval(tick, (away ? Math.max(secs, AWAY_INTERVAL_SECS) : secs) * 1000);
+    // Skip missed intervals. Only an explicit refresh needs an immediate follow-up.
+    timer = setInterval(() => { if (!inflight) tick(); }, (away ? Math.max(secs, AWAY_INTERVAL_SECS) : secs) * 1000);
   }
 
   tick();

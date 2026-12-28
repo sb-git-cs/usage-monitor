@@ -203,8 +203,21 @@ function cliPath(name) {
   return null;
 }
 
-function cliOnPath(name) {
-  return !!cliPath(name);
+// Provider and session polls ask about the same tools every few seconds. A missing
+// program otherwise costs four synchronous file checks per PATH directory on Windows.
+// Cache only the presence check. Executable resolution and user actions stay live.
+const cliPresence = new Map();
+const CLI_PROBE_MS = 60_000;
+function cliOnPath(name, { fresh = false } = {}) {
+  const at = Date.now();
+  const envPath = process.env.PATH;
+  const cwd = process.cwd();
+  const last = cliPresence.get(name);
+  if (!fresh && last && last.envPath === envPath && last.cwd === cwd &&
+      at >= last.at && at - last.at < CLI_PROBE_MS) return last.present;
+  const present = !!cliPath(name);
+  cliPresence.set(name, { at, envPath, cwd, present });
+  return present;
 }
 
 function fileExists(p) {

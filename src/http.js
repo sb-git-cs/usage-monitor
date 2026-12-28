@@ -5,8 +5,11 @@ const { URL } = require("url");
 const TIMEOUT_MS = 8000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
-const httpsAgent = new https.Agent({ keepAlive: false, maxSockets: 6 });
-const httpAgent = new http.Agent({ keepAlive: false, maxSockets: 6 });
+// Reuse connections for consecutive quota requests and the next five-second poll.
+// Limit idle sockets per origin and let them close when polling slows down.
+const pool = { keepAlive: true, maxSockets: 6, maxFreeSockets: 2, timeout: 15_000 };
+const httpsAgent = new https.Agent(pool);
+const httpAgent = new http.Agent(pool);
 
 function request(method, url, { headers = {}, body = null, timeout = TIMEOUT_MS, raw = false } = {}) {
   return new Promise((resolve, reject) => {

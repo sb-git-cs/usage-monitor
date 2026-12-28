@@ -32,6 +32,16 @@ test("expired windows become unknown without inventing reset dates or mutating i
   assert.equal(models.applyLocalResets(result.snapshot).changed, false);
 });
 
+test("the one-second reset check reuses untouched providers and snapshots", () => {
+  const future = { resets_at: new Date(Date.now() + 60000).toISOString(), used_pct: 40 };
+  const active = { windows: [future] };
+  const snapshot = { providers: [active, { windows: [{ resets_at: "2000-01-01T00:00:00Z" }, future] }] };
+  const updated = models.applyLocalResets(snapshot).snapshot;
+  assert.equal(updated.providers[0], active);
+  assert.equal(updated.providers[1].windows[1], future);
+  assert.equal(models.applyLocalResets(updated).snapshot, updated);
+});
+
 test("chips show five-hour usage before a higher weekly reading", () => {
   const current = { kind: "five_hour", used_pct: 5 };
   const weekly = { kind: "weekly", used_pct: 100 };

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.24.0 — 2026-12-28
+
+- **Stay signed in to Antigravity.** If `agy login --status` shows your account, Usage Monitor can now read both Gemini limits through AGY, even without a separate token file. AGY manages its sign-in. Use **Refresh now** after changing accounts.
+- **Automatic token renewal.** Older AGY logins with a refresh token renew before expiry or after a rejected access token. A desktop and a paired phone share one renewal. A temporary network problem triggers a retry. Signing out or revoking access still requires `agy login`.
+- **Meters appear sooner.** At startup, each ready meter can appear while slower providers are still loading. Background polls reuse connections, avoid repeated searches for missing tools and share duplicate Cursor and Grok dashboard requests.
+- **Less work while idle.** Unchanged readings skip unnecessary cache work. AGY readings can be reused for up to 30 seconds, with a fresh check at a quota reset or when you click **Refresh now**.
+- Updated the version parser used by the desktop updater.
+
 ## 1.23.0 — 2026-12-22
 
 - **Reports go back further than 30 days.** Claude Code deletes its logs after 30 days, and older costs went with them. The app now saves each day's totals on this computer, so months stay available. **Insights** has a **90 days** period and every saved month in the period list, for the page, the report and the CSV and JSON exports. The first reading saves everything the tools' logs still have.

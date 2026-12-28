@@ -132,14 +132,25 @@ function failed(state, extra) {
 async function fetchUsage() {
   const token = accessToken();
   if (!token) {
-    return failed(installed() ? "logged_out" : "not_installed", {
-      hint: installed() ? "Sign in to Cursor, or run: cursor-agent login" : "Install Cursor and sign in",
+    const present = installed();
+    return failed(present ? "logged_out" : "not_installed", {
+      hint: present ? "Sign in to Cursor, or run: cursor-agent login" : "Install Cursor and sign in",
     });
   }
   return readUsage(token);
 }
 
+// Grok Build and Cursor can share a dashboard login. Share the two HTTP calls
+// during a poll, but give each adapter its own result to tag with its cache scope.
+const pendingUsage = new Map();
 async function readUsage(token) {
+  if (!pendingUsage.has(token)) {
+    pendingUsage.set(token, readDashboard(token).finally(() => pendingUsage.delete(token)));
+  }
+  return { ...await pendingUsage.get(token) };
+}
+
+async function readDashboard(token) {
   let planRes;
   let usageRes;
   try {

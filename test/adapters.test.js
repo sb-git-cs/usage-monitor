@@ -8,6 +8,21 @@ const { load } = require("./helpers");
 const noPaths = { cliOnPath: () => false, fileExists: () => false };
 const gemini = load("src/adapters/gemini.js", {}, ["mapSummary", "mapModels", "mapQuotaBuckets", "usedFromFraction", "expiryEpoch", "fetchFromHost"]);
 
+test("Grok and Cursor share simultaneous dashboard calls only for the same login", async () => {
+  const calls = [];
+  const cursor = load("src/adapters/cursor.js", {
+    "../http": { postJson: async (url, headers) => {
+      calls.push([url, headers.Authorization]);
+      return { status: 200, json: {} };
+    } },
+  });
+  const [first, second] = await Promise.all([cursor.readUsage("one"), cursor.readUsage("one"), cursor.readUsage("two")]);
+  assert.deepEqual(calls.map(([, auth]) => auth), ["Bearer one", "Bearer one", "Bearer two", "Bearer two"]);
+  assert.notEqual(first, second);
+  await cursor.readUsage("one");
+  assert.equal(calls.length, 6, "a later poll is always fresh");
+});
+
 test("Gemini's multi-day shared model pool is weekly and replaces a placeholder summary", () => {
   const adapter = load("src/adapters/gemini.js", {}, ["mapQuotaBuckets", "combineWindows", "poolKinds"]);
   const reset = new Date(Date.now() + 3 * 86400000).toISOString();

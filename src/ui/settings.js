@@ -346,12 +346,12 @@ function renderAccounts(rows) {
       }
       block.append(tabs);
     }
-    const button = el("button", "btn", row.signed_in || (row.choices && row.choices.length) ? "Add account" : "Sign in");
+    const button = el("button", "btn", row.cli_managed ? "Change account" : row.signed_in || (row.choices && row.choices.length) ? "Add account" : "Sign in");
     button.type = "button";
     button.addEventListener("click", () => switchAccount(row.id, null));
     block.append(button);
     // Sign-ins are kept on their own; this says so, and saves the current one right now.
-    if (row.removable && row.signed_in) {
+    if (row.removable && row.signed_in && !row.cli_managed) {
       const saved = (row.choices || []).filter((c) => c.saved_at);
       const newest = Math.max(0, ...saved.map((c) => c.saved_at || 0));
       const keepRow = el("div", "account-keep");
@@ -364,7 +364,7 @@ function renderAccounts(rows) {
       keepRow.append(keep);
       block.append(keepRow);
     }
-    if (row.login_command) {
+    if (row.login_command && !row.cli_managed) {
       block.append(el("p", "hint", row.choices && row.choices.length > 1
         ? `Click an account to use it; the tool switches too. Add account keeps the current sign-in and runs ${row.login_command}.`
         : `Add account keeps the current sign-in and runs ${row.login_command}; the new account then appears here.`));

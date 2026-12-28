@@ -92,26 +92,32 @@ function applyLocalResets(snapshot) {
     return { snapshot, changed: false };
   }
   const now = Date.now();
-  let changed = false;
-  const providers = snapshot.providers.map((p) => {
+  // This runs every second. Copy only the windows and providers that roll over.
+  let providers;
+  for (let i = 0; i < snapshot.providers.length; i++) {
+    const p = snapshot.providers[i];
+    let windows;
     let expired = false;
-    const windows = (p.windows || []).map((w) => {
-      if (!w.resets_at) return w;
+    for (let j = 0; j < p.windows?.length; j++) {
+      const w = p.windows[j];
+      if (!w.resets_at) continue;
       const t = Date.parse(w.resets_at);
-      if (!Number.isFinite(t) || t > now) return w;
-      changed = true;
+      if (!Number.isFinite(t) || t > now) continue;
+      windows ||= p.windows.slice();
       // A reading taken after the reset is still current; the provider has not rolled over yet.
       if (!(Date.parse(p.fetched_at) > t)) expired = true;
-      return {
+      windows[j] = {
         ...w,
         used_pct: null,
         remaining_pct: null,
         resets_at: null,
       };
-    });
-    return { ...p, windows, ...(expired ? { status: { ...p.status, state: "stale" } } : {}) };
-  });
-  return { snapshot: { ...snapshot, providers }, changed };
+    }
+    if (!windows) continue;
+    providers ||= snapshot.providers.slice();
+    providers[i] = { ...p, windows, ...(expired ? { status: { ...p.status, state: "stale" } } : {}) };
+  }
+  return providers ? { snapshot: { ...snapshot, providers }, changed: true } : { snapshot, changed: false };
 }
 
 const UsageModels = {

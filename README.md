@@ -41,11 +41,13 @@ npm install
 npm run setup   # installs any missing CLIs (Windows), then starts the app
 ```
 
-Sign in once to the tools you want metered (`claude`, `codex login`, `agy`, `grok`, and Cursor or `gh auth login` when you use those) and the chips fill in within seconds. Needs [Node.js](https://nodejs.org/) 22.13+. Prefer an installer? Download one from [**Releases**](https://github.com/sb-git-cs/usage-monitor/releases/latest) (Windows `.exe`, macOS `.dmg`, Linux `.AppImage`). Either way, [updates install automatically](#automatic-updates).
+Sign in once to the tools you want metered (`claude`, `codex login`, `agy login`, `grok`, and Cursor or `gh auth login` when you use those) and the chips fill in within seconds. Needs [Node.js](https://nodejs.org/) 22.13+. Prefer an installer? Download one from [**Releases**](https://github.com/sb-git-cs/usage-monitor/releases/latest) (Windows `.exe`, macOS `.dmg`, Linux `.AppImage`). Either way, [updates install automatically](#automatic-updates).
 
 > If Usage Monitor saves you from a surprise rate limit, please ⭐ **star the repo** — it helps other developers find it.
 
 ## What you see
+
+**New in 1.24.0** — Gemini recognizes your existing Antigravity sign-in and renews eligible tokens automatically. At startup, ready meters appear while slower tools are loading. Background polling uses fewer connections and file checks.
 
 **New in 1.23.0** — Reports go back further than 30 days. The app saves each day's token and cost totals on your computer, so **Insights → Models** has a 90-day view, a **Cost by month** table and every saved month, also after Claude Code deletes its logs.
 
@@ -126,6 +128,12 @@ The chips stack in **two compact rows**. The small bar below each plan shows the
 | Kimi | Kimi Code | 5-hour, and the weekly and monthly ones on plans that have them |
 
 Grok's subscription percentage is shown as **weekly**; if the API only reports monthly billing usage and a monthly limit, that fallback is labeled **Monthly**. Gemini shows the Gemini group's 5-hour and weekly windows from the quota summary. The chip stays on the 5-hour window; weekly is on the flyout, as with Claude and Codex. One quota host no longer includes that group, so the app keeps reading the host that does. When neither host reports the group, the shared model allowance is the 5-hour window only.
+
+**Antigravity sign-in**
+
+If you are already signed in to Antigravity, use **Refresh now**. Otherwise run `agy login` once. When AGY manages the login, Usage Monitor checks `agy login --status` and reads `agy usage --json`. AGY handles renewal. Usage Monitor reuses the reading for up to 30 seconds, or until a quota reset. **Refresh now** skips that wait. You can change the account in **Settings → Accounts**.
+
+Older AGY logins with a refresh token renew automatically just before expiry or after a rejected access token. A temporary network failure triggers a retry. If you sign out or revoke access, run `agy login` again. Setting `adapters.gemini.refresh_tokens` to `false` in `config.json` disables automatic renewal and the AGY usage command.
 
 ## Network usage
 
@@ -249,7 +257,7 @@ Builds are unsigned. On macOS, open the app with right-click → **Open** the fi
 
 To publish a release, bump `version` in `package.json`, add a section to [`CHANGELOG.md`](CHANGELOG.md) and commit, then either push a matching tag (`git tag v1.1.1 && git push origin v1.1.1`) or open **Actions → Release → Run workflow** and tick **publish**. The workflow tests, builds all three platforms, creates the tag if needed and attaches the installers plus the update metadata (`latest.yml`, `latest-linux.yml`, `latest-mac.yml`, `*.blockmap`) to a GitHub release. Installed copies pick the release up on their next check.
 
-Sign in to the tools once (`claude`, `codex login`, `agy`, `grok`, and Cursor or `gh auth login` when you use those) so the meters can read usage. A packaged copy still uses those same local logins; it does not replace the tools.
+Sign in to the tools once (`claude`, `codex login`, `agy login`, `grok`, and Cursor or `gh auth login` when you use those) so the meters can read usage. A packaged copy still uses those same local logins; it does not replace the tools.
 
 ### From source
 
@@ -361,7 +369,8 @@ The screenshots in `docs/screenshots` are produced by `npm run screenshots`, whi
 - Runs only on your computer; nothing about network usage leaves it
 - The network monitor stores byte counts per app per minute, and domains/addresses only for apps where you turn on connection recording. It never reads packet contents
 - Reverse DNS for recorded addresses is off by default; when on, lookups go to your DNS server
-- Reads the credentials the tools already wrote (`~/.claude`, `.codex`, `.gemini`, `.grok`; Cursor's `auth.json` and the `cursorAuth/cachedEmail` entry in its editor database; GitHub CLI `hosts.yml` or, on Windows, the Credential Manager entry `git:https://github.com`; on Windows also the Credential Manager entry `gemini:antigravity`; on macOS the Keychain item `Claude Code-credentials`; Devin Desktop's `windsurfAuthStatus` entry in its editor database; Kiro's `kiro-auth-token.json` under `~/.aws/sso/cache` or the Kiro CLI's `data.sqlite3`; Amp's `secrets.json` or `AMP_API_KEY`; OpenCode's `opencode.db` credential table or `auth.json`; Qwen Code's `subscription_credentials.json`; Kimi Code's `credentials/*.json` or `config.toml`). Those reads are read-only, and a tool switched off under Settings → Providers is not read at all.
+- Reads the credentials the tools already wrote (`~/.claude`, `.codex`, `.gemini`, `.grok`; Cursor's `auth.json` and the `cursorAuth/cachedEmail` entry in its editor database; GitHub CLI `hosts.yml` or, on Windows, the Credential Manager entry `git:https://github.com`; on Windows also the Credential Manager entry `gemini:antigravity`; on macOS the Keychain item `Claude Code-credentials`; Devin Desktop's `windsurfAuthStatus` entry in its editor database; Kiro's `kiro-auth-token.json` under `~/.aws/sso/cache` or the Kiro CLI's `data.sqlite3`; Amp's `secrets.json` or `AMP_API_KEY`; OpenCode's `opencode.db` credential table or `auth.json`; Qwen Code's `subscription_credentials.json`; Kimi Code's `credentials/*.json` or `config.toml`). A tool switched off under Settings → Providers is not read at all.
+- AGY-managed tokens stay with Antigravity. For older AGY logins, automatic renewal updates the original AGY token file or Windows credential only if the same login is still present. The separate Gemini CLI credential file is left untouched. Refresh tokens stay on this computer.
 - Polls each provider’s usage endpoint; never sends prompts, files, or chat history
 - Lists running sessions from Claude Code's session records (`~/.claude/sessions`) and the end of their transcripts, and from Codex rollouts (`~/.codex/sessions`) matched to running `codex` processes by folder. It reads only the last turn's status and limit reset. With automatic resume on, it reads the bottom of that session's terminal screen to confirm the limit message, and the only input it ever types is `continue` and Enter, into that terminal
 - The Recent sessions list is built from the sessions it saw running and from each tool's own session records (Claude Code's `history.jsonl` and the first part of a transcript for its title, Codex's `session_index.jsonl` and a rollout's first line, Grok Build's `summary.json` files, Cursor Agent's chat `meta.json` files, Antigravity's conversation metadata, Copilot CLI's or Gemini CLI's session files where present, the Devin CLI's `sessions.db`, Kiro CLI's `session.json` files, Amp's thread files, OpenCode's `opencode.db` sessions, Qwen Code's chat records and Kimi Code's session index). It keeps only the last few sessions (eight at most, from the past week), and of each only its id, folder, a title of at most 80 characters, the model it last used and its times, in `recent-sessions.json` under the cache folder. **Resume** starts the tool's own resume command in a new terminal in that folder; nothing is typed into an existing terminal
@@ -376,7 +385,7 @@ The screenshots in `docs/screenshots` are produced by `npm run screenshots`, whi
 
 | Symptom | What to try |
 | --- | --- |
-| Gray company mark | Open that tool once and sign in (`claude`, `codex login`, `agy`, `grok`, `cursor-agent login`, `gh auth login`). If a coding CLI is missing, run `npm run setup`. |
+| Gray company mark | Open that tool once and sign in (`claude`, `codex login`, `agy login`, `grok`, `cursor-agent login`, `gh auth login`). If a coding CLI is missing, run `npm run setup`. |
 | No chips on the taskbar | Right-click flyout → **Show chips on taskbar**. They sit in an empty gap, not over the clock. |
 | Chips jump or leave a gap on the taskbar | Right-click → **Snap chips to taskbar**, then drag the dotted grip to the gap you want. They stay there instead of re-snapping on every refresh. |
 | Chips vanish while the app is still running | The strip should show **loading…** and recover on its own. If they still go missing, click the Usage Monitor tray icon, or right-click → **Show chips**. |

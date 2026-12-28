@@ -667,6 +667,8 @@ async function checkSettings() {
       { id: "codex", label: "Codex", signed_in: false, account: null, login_command: "codex login", removable: true, choices: [] },
       { id: "claude", label: "Claude Code", signed_in: true, account: "alice@example.com", login_command: "claude auth login", removable: true,
         choices: [{ id: "alice@example.com", label: "alice@example.com", active: true, saved_at: Date.now() - 90000 }, { id: "bob@example.com", label: hostile, active: false, saved_at: Date.now() - 3600000 }] },
+      { id: "gemini", label: "Gemini", signed_in: true, account: "agy@example.com", login_command: "agy login",
+        removable: true, cli_managed: true, detail: "Managed by Antigravity", choices: [] },
     ],
     phone: { enabled: true, listening: true, error: null, port: 47329, addresses: ["192.168.1.20"], name: "desk",
       devices: [{ id: "0123456789abcdef", name: hostile, created_at: Date.now() - 86400000, last_seen: Date.now() - 60000 }],
@@ -727,7 +729,11 @@ async function checkSettings() {
     assert.equal(accountPanel.injected, false);
     // Saved sign-ins are tabs: the one in use is marked, the others switch with a click, saved
     // copies can be removed, and Add account / Sign in start the tool's own sign-in.
-    assert.deepEqual(accountPanel.buttons, ["First account", "Second account", "Add account", "Sign in", "alice@example.com", hostile, "×", "Add account", "Keep current sign-in"]);
+    assert.deepEqual(accountPanel.buttons, ["First account", "Second account", "Add account", "Sign in", "alice@example.com", hostile, "×", "Add account", "Keep current sign-in", "Change account"]);
+    assert.equal(await win.webContents.executeJavaScript(`document.querySelector('#accounts .account:last-child .account-who.signed-in').textContent`), "agy@example.com");
+    await win.webContents.executeJavaScript(`document.querySelector('#accounts .account:last-child .btn').click()`);
+    await wait(100);
+    assert.deepEqual(accountActions.at(-1), { provider: "gemini", accountId: null });
     assert.match(await win.webContents.executeJavaScript(`document.querySelector('#accounts .account-keep .hint').textContent`), /^2 saved for quick switching · last saved /);
     assert.match(accountPanel.instructions, /grok login/);
     assert.deepEqual(await win.webContents.executeJavaScript(`[...document.querySelectorAll('#accounts .account-tab')].map(b => b.getAttribute('aria-pressed'))`), ["true", "false", "true", "false"]);

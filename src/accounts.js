@@ -18,11 +18,12 @@ const { readValue } = require("./cursor-local");
 const githubAuth = require("./github-auth");
 const vault = require("./account-vault");
 const geminiAdapter = require("./adapters/gemini");
+const { WINCRED_TARGET, tokenBlock } = require("./agy-login");
 
 const TOOLS = {
   claude: { label: "Claude Code", url: "https://claude.ai/login", file: "claude", args: ["auth", "login"] },
   codex: { label: "Codex", url: "https://chatgpt.com/auth/login/", file: "codex", args: ["login"] },
-  gemini: { label: "Gemini", url: "https://accounts.google.com/ServiceLogin", file: "agy", args: [] },
+  gemini: { label: "Gemini", url: "https://accounts.google.com/ServiceLogin", file: "agy", args: ["login"] },
   grok: { label: "Grok Build", url: "https://accounts.x.ai/sign-in", file: "grok", args: ["login"] },
   cursor: { label: "Cursor", url: "https://cursor.com/login", file: "cursor-agent", args: ["login"] },
   copilot: { label: "Copilot", url: "https://github.com/login", file: "gh", args: ["auth", "login"] },
@@ -150,16 +151,14 @@ function readGrok(preferred) {
 }
 
 function geminiIdentity(json) {
-  if (!json || typeof json !== "object") return null;
+  const token = tokenBlock(json);
+  if (!token) return null;
   const claims = jwtClaims(json.id_token) || jwtClaims(json.token && json.token.id_token);
-  const token = json.token && typeof json.token === "object" ? json.token : json;
-  const access = token && (token.access_token || token.accessToken || token.refresh_token || token.refreshToken);
   // Antigravity keeps no ID token beside its access token; the account is then what the usage
   // reader learned about that token (Google's userinfo), once it has read it.
-  const known = access ? geminiAdapter.knownIdentity(token.access_token || token.accessToken) : null;
+  const known = geminiAdapter.knownIdentity(token.access_token || token.accessToken);
   const email = emailOf(claims) || emailOf(known || {});
   const sub = clean((claims && claims.sub) || (known && known.sub));
-  if (!email && !access) return null;
   const id = email || (ACCOUNT_ID.test(sub) ? sub : null);
   return { ...blank("gemini"), signed_in: true, account: email || (id ? "Google account" : null), account_id: id };
 }
@@ -209,15 +208,22 @@ async function readCopilot() {
 }
 
 async function readGemini() {
+  // Use the same precedence as the meter when more than one tool is installed.
+  try {
+    const found = geminiIdentity(await readGenericCredential(WINCRED_TARGET));
+    if (found) return found;
+  } catch {
+    /* Credential Manager can be unavailable; the meter still works. */
+  }
   for (const file of [antigravityToken(), geminiOAuth()]) {
     const found = geminiIdentity(readJson(file));
     if (found) return found;
   }
-  try {
-    const found = geminiIdentity(await readGenericCredential("gemini:antigravity"));
-    if (found) return found;
-  } catch {
-    /* Credential Manager can be unavailable; the meter still works. */
+  const status = await geminiAdapter.cliStatus?.();
+  if (status?.signedIn) {
+    const email = emailOf(status) || null;
+    return { ...blank("gemini"), signed_in: true, account: email, account_id: email,
+      cli_managed: true, detail: "Antigravity manages this sign-in and renews it automatically." };
   }
   return blank("gemini");
 }
@@ -234,7 +240,7 @@ const SAVED_TOOLS = vault.TOOLS;
 // Keeps the tool's current sign-in in the vault under its account, so signing in to another
 // account (or switching) never loses it. Silent when the current sign-in has no identity.
 async function stash(id, row = cached[id]) {
-  if (!SAVED_TOOLS.includes(id) || !row || !row.signed_in || !row.account_id) return false;
+  if (!SAVED_TOOLS.includes(id) || !row || row.cli_managed || !row.signed_in || !row.account_id) return false;
   try {
     return await vault.capture(id, { id: row.account_id, label: row.account, detail: row.detail });
   } catch {
@@ -297,6 +303,7 @@ async function keep(provider) {
   if (!TOOLS[provider]) return { ok: false, message: "Unknown tool" };
   const row = cached[provider] || blank(provider);
   const name = row.label;
+  if (row.cli_managed) return { ok: false, message: "Antigravity manages this sign-in. There is no token file to copy." };
   if (!SAVED_TOOLS.includes(provider)) {
     return { ok: true, message: provider === "grok" ? `${name} keeps every login in its own file; each one is already offered here.` : `${name} follows gh's saved logins; each one is already offered here.` };
   }

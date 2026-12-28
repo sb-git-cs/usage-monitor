@@ -23,6 +23,61 @@ test("polls coalesce concurrent refreshes and deliver fresh data despite cache w
   assert.equal(first.providers.length, PLAN_IDS.length);
 });
 
+test("startup shows fast meters before AGY finishes without saving partial readings or queuing missed ticks", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const slow = Promise.withResolvers();
+  const saved = [], completed = [], previews = [];
+  let calls = 0;
+  const mocks = {
+    "./cache": { loadSnapshot: () => null, saveSnapshot: (s) => saved.push(s) },
+    "./adapters/claude": { fetchUsage: async () => { calls++; return provider("claude", 87); } },
+    "./adapters/gemini": { fetchUsage: () => slow.promise },
+    "./adapters/cursor": { fetchUsage: async () => ({ id: "cursor", status: { state: "not_installed" } }) },
+  };
+  const cfg = { providers_enabled: Object.fromEntries(PLAN_IDS.map((id) => [id, ["claude", "gemini", "cursor"].includes(id)])) };
+  const poll = load("src/poller.js", mocks).start(cfg, (s) => completed.push(s), (s) => previews.push(s));
+  t.after(() => poll.stop());
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  await settle();
+  t.mock.timers.tick(5000);
+  assert.equal(previews.length, 1);
+  assert.deepEqual(previews[0].providers.map((p) => [p.id, p.status.state]), [["claude", "ok"], ["gemini", "unknown"]]);
+  assert.equal(previews[0].providers[0].windows[0].used_pct, 87);
+  assert.equal(saved.length, 0);
+  assert.equal(completed.length, 0);
+  slow.resolve(provider("gemini", 52));
+  await settle();
+  assert.equal(calls, 1, "no back-to-back polling when a scheduled tick arrived during the first read");
+  assert.equal(completed.length, 1);
+  assert.deepEqual(completed, saved);
+  assert.equal(completed[0].providers[1].windows[0].used_pct, 52);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(calls, 2);
+  assert.equal(previews.length, 1);
+});
+
+test("stopping a poll or changing the active account suppresses a scheduled startup preview", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const slow = Promise.withResolvers();
+  const mocks = {
+    "./cache": { loadSnapshot: () => null, saveSnapshot() {} },
+    "./adapters/claude": { fetchUsage: async () => provider("claude") },
+    "./adapters/gemini": { fetchUsage: () => slow.promise },
+  };
+  const cfg = { accounts: {}, providers_enabled: Object.fromEntries(PLAN_IDS.map((id) => [id, id === "claude" || id === "gemini"])) };
+  const seen = [];
+  const poll = load("src/poller.js", mocks).start(cfg, (s) => seen.push(s), (s) => seen.push(s));
+  t.after(() => poll.stop());
+  await new Promise((resolve) => setImmediate(resolve));
+  cfg.accounts.gemini = "new";
+  t.mock.timers.tick(250);
+  poll.stop();
+  slow.resolve(provider("gemini"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(seen, []);
+});
+
 test("timed-out adapters cannot overlap refresh operations, and late results are consumed", async () => {
   let release;
   let calls = 0;
@@ -162,6 +217,48 @@ test("HTTP rejects unsupported protocols, truncated bodies and oversized respons
     await assert.rejects(request("GET", base + "/large"), /Response too large/);
     await assert.rejects(request("GET", base + "/short"), /aborted/);
   } finally { await new Promise((resolve) => server.close(resolve)); }
+});
+
+test("consecutive HTTP reads reuse a connection without reusing request credentials", async () => {
+  const auth = [];
+  let connections = 0;
+  const server = http.createServer((req, res) => {
+    auth.push(req.headers.authorization);
+    res.end("ok");
+  });
+  server.on("connection", () => connections++);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/usage`;
+    await request("GET", url, { headers: { Authorization: "Bearer first" } });
+    await request("GET", url, { headers: { Authorization: "Bearer second" } });
+    await request("GET", url);
+    assert.equal(connections, 1);
+    assert.deepEqual(auth, ["Bearer first", "Bearer second", undefined]);
+  } finally { await new Promise((resolve) => server.close(resolve)); }
+});
+
+test("presence checks cache PATH hits and misses while explicit actions and PATH changes stay live", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const old = process.env.PATH;
+  t.after(() => { process.env.PATH = old; });
+  process.env.PATH = "directory-a";
+  let present = false, checks = 0;
+  const paths = load("src/paths.js", { fs: { existsSync: () => { checks++; return present; } } });
+  assert.equal(paths.cliOnPath("agy"), false);
+  const initial = checks;
+  present = true;
+  for (let i = 0; i < 10; i++) assert.equal(paths.cliOnPath("agy"), false);
+  assert.equal(checks, initial);
+  assert.ok(paths.cliPath("agy"));
+  assert.equal(paths.cliOnPath("agy", { fresh: true }), true);
+  present = false;
+  assert.equal(paths.cliOnPath("agy"), true);
+  t.mock.timers.tick(60_000);
+  assert.equal(paths.cliOnPath("agy"), false);
+  process.env.PATH = "directory-b";
+  present = true;
+  assert.equal(paths.cliOnPath("agy"), true);
 });
 
 test("taskbar converts physical pixels, detects negative-monitor edges and rejects partial docking", () => {

@@ -6,14 +6,16 @@ const {
   cliPath,
   cliOnPath,
   fileExists,
+  writeSecretFile,
 } = require("../paths");
 const { windowOf, emptyProvider } = require("../models");
 const { getJson, postJson, postForm } = require("../http");
-const { readGenericCredential } = require("../wincred");
+const { readGenericCredential, writeGenericCredential } = require("../wincred");
 const { jwtClaims } = require("../jwt");
+const { createAgyCli } = require("../agy-cli");
+const { WINCRED_TARGET, tokenBlock, updatedLogin } = require("../agy-login");
 
 const DISPLAY = "Gemini";
-const WINCRED_TARGET = "gemini:antigravity";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 // cloudcode-pa still returns the Gemini group (weekly and 5-hour). The daily host's
 // summary dropped that group and only has a shared model fraction, so it is the fallback.
@@ -22,15 +24,17 @@ const API_HOSTS = [
   "https://daily-cloudcode-pa.googleapis.com",
 ];
 const USER_AGENT = "antigravity/windows/amd64";
-// Reading Credential Manager starts PowerShell and compiles a small C# reader, so a result is
-// reused instead of paying that on every poll (every 5 s by default) while signed out.
+// Avoid asking the Windows helper about the same sign-in on every poll.
 const WINCRED_HIT_MS = 60_000;
 const WINCRED_MISS_MS = 2 * 60_000;
 const MAX_BINARY_BYTES = 512 * 1024 * 1024;
 
 let memCreds = null;
-let oauthClient = null;
+let refreshing = null;
+let refusal = null;
+let generation = 0;
 const wincred = { at: 0, blob: undefined };
+const agy = createAgyCli(findAgyBinary, mapSummary);
 // Which Google account an access token belongs to, asked once per token: the Antigravity
 // sign-in blob has no ID token to read it from.
 const USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
@@ -55,16 +59,29 @@ async function identityOf(token) {
 
 // The account behind the saved sign-in, if it was looked up already; no network here.
 function knownIdentity(token) {
-  return (token && identities.get(token)) || null;
+  if (!token) return null;
+  if (token === memCreds?.saved.access_token) token = memCreds.value.access_token;
+  return identities.get(token) || null;
+}
+
+function requestRefresh() {
+  wincred.at = 0;
+  agy.requestRefresh();
 }
 
 // After a sign-in was switched or added, the next poll reads the saved sign-in afresh.
 function forgetCredentials() {
+  generation++;
   memCreds = null;
+  refreshing = null;
+  refusal = null;
   wincred.at = 0;
   wincred.blob = undefined;
+  wincred.pending = null;
+  projects.clear();
+  agy.forget();
 }
-const clientLookup = { key: null };
+const clientLookup = { key: null, result: null };
 const poolKinds = new Map();
 
 function probe() {
@@ -150,13 +167,9 @@ async function scanBinary(file, { chunk = SCAN_CHUNK, edge = SCAN_EDGE } = {}) {
 // The OAuth client is embedded in the agy binary. The binary is read asynchronously, and a
 // lookup that found nothing is not repeated until the binary changes.
 async function extractOauthClient(binPath) {
-  if (oauthClient) return oauthClient;
   const envId = process.env.AGY_CLIENT_ID || process.env.GEMINI_OAUTH_CLIENT_ID;
   const envSecret = process.env.AGY_CLIENT_SECRET || process.env.GEMINI_OAUTH_CLIENT_SECRET;
-  if (envId && envSecret) {
-    oauthClient = { clientId: envId, clientSecret: envSecret };
-    return oauthClient;
-  }
+  if (envId && envSecret) return { clientId: envId, clientSecret: envSecret };
   if (!binPath) return null;
   let stat;
   try {
@@ -165,15 +178,14 @@ async function extractOauthClient(binPath) {
     return null;
   }
   const key = `${binPath}|${stat.size}|${stat.mtimeMs}`;
-  if (clientLookup.key === key) return null;
-  clientLookup.key = key;
+  if (clientLookup.key === key) return clientLookup.result;
   if (!stat.isFile() || stat.size > MAX_BINARY_BYTES) return null;
-  try {
-    oauthClient = await scanBinary(binPath);
-  } catch {
+  clientLookup.key = key;
+  clientLookup.result = scanBinary(binPath).catch(() => {
+    if (clientLookup.key === key) clientLookup.key = null;
     return null;
-  }
-  return oauthClient;
+  });
+  return clientLookup.result;
 }
 
 function expiryEpoch(value) {
@@ -193,16 +205,17 @@ function accountOf(saved) {
   return (claims && (claims.sub || claims.email)) || null;
 }
 
-function fromTokenBlock(token, source, saved = token) {
-  if (!token || typeof token !== "object") return null;
+function fromLogin(saved, source, file = null) {
+  const token = tokenBlock(saved);
+  if (!token) return null;
   const access = token.access_token || token.accessToken;
   const refresh = token.refresh_token || token.refreshToken;
   if (!access && !refresh) return null;
   return {
     access_token: access || null,
     refresh_token: refresh || null,
-    expiry_epoch: expiryEpoch(token.expiry || token.expiry_date || token.expires_at),
-    source,
+    expiry_epoch: expiryEpoch(token.expiry ?? token.expiry_date ?? token.expires_at ?? token.expiresAt),
+    source, file, saved,
     account_id: accountOf(saved),
   };
 }
@@ -210,25 +223,30 @@ function fromTokenBlock(token, source, saved = token) {
 function fromFile(filePath) {
   try {
     const json = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    return fromTokenBlock(json.token || json, "file", json);
+    return fromLogin(json, "file", filePath);
   } catch {
     return null;
   }
 }
 
-async function readWinCred() {
+async function readWinCred(fresh = false) {
   const age = Date.now() - wincred.at;
-  if (wincred.blob !== undefined && age < (wincred.blob ? WINCRED_HIT_MS : WINCRED_MISS_MS)) return wincred.blob;
-  const blob = await readGenericCredential(WINCRED_TARGET);
-  wincred.at = Date.now();
-  wincred.blob = blob || null;
-  return wincred.blob;
+  if (!fresh && wincred.blob !== undefined && age >= 0 && age < (wincred.blob ? WINCRED_HIT_MS : WINCRED_MISS_MS)) return wincred.blob;
+  if (wincred.pending) return wincred.pending;
+  const version = generation;
+  wincred.pending = readGenericCredential(WINCRED_TARGET).then((blob) => {
+    if (version !== generation) return null;
+    wincred.at = Date.now();
+    wincred.blob = blob || null;
+    return wincred.blob;
+  }).finally(() => { if (version === generation) wincred.pending = null; });
+  return wincred.pending;
 }
 
-async function readStoredCreds() {
+async function readStoredCreds(fresh = false) {
   if (process.platform === "win32") {
-    const blob = await readWinCred();
-    const fromCred = fromTokenBlock(blob && blob.token, "wincred", blob) || fromTokenBlock(blob, "wincred");
+    const blob = await readWinCred(fresh);
+    const fromCred = fromLogin(blob, "wincred");
     if (fromCred) return fromCred;
   }
   const fileCred = fromFile(antigravityToken()) || fromFile(geminiOAuth());
@@ -246,16 +264,28 @@ async function readStoredCreds() {
   return null;
 }
 
-function accessValid(creds) {
+function accessValid(creds, margin = 60) {
   if (!creds || !creds.access_token) return false;
-  if (!creds.expiry_epoch) return true;
-  return creds.expiry_epoch - Date.now() / 1000 > 60;
+  return creds.expiry_epoch == null || creds.expiry_epoch - Date.now() / 1000 > margin;
 }
 
-async function refreshAccess(creds) {
-  if (!creds || !creds.refresh_token) return null;
+function sameLogin(a, b) {
+  return !!a && !!b && a.source === b.source && a.file === b.file && a.account_id === b.account_id &&
+    a.access_token === b.access_token && a.refresh_token === b.refresh_token;
+}
+
+function expired() {
+  return empty({ state: "logged_out", hint: "Run: agy login  (sign-in expired)" });
+}
+
+function unavailable() {
+  return empty({ state: "fetch_failed", message: "Couldn't renew the Google sign-in. Retrying automatically." });
+}
+
+async function renew(creds, version) {
+  const original = sameLogin(memCreds?.value, creds) ? memCreds.saved : creds;
   const client = await extractOauthClient(findAgyBinary());
-  if (!client) return null;
+  if (!client || generation !== version) return { error: unavailable() };
   const res = await postForm(
     TOKEN_URL,
     { Accept: "application/json" },
@@ -266,31 +296,82 @@ async function refreshAccess(creds) {
       grant_type: "refresh_token",
     }
   );
-  if (res.status !== 200 || !res.json || !res.json.access_token) return null;
+  // The CLI can sign out, renew, or switch users while the request is in flight.
+  // Never put the old account back, even if its refresh succeeded.
+  const current = await readStoredCreds(true);
+  if (generation !== version || !sameLogin(current, original)) return { changed: true, error: unavailable() };
+  if (res.status !== 200 || typeof res.json?.access_token !== "string" || !res.json.access_token) {
+    if (res.json?.error === "invalid_grant") return { error: expired() };
+    const error = unavailable();
+    if (res.status === 429) Object.assign(error, { _rateLimited: true, _retryAfter: parse429Reset(res) });
+    return { error };
+  }
+  const ttl = Number(res.json.expires_in ?? 3600);
+  if (!Number.isFinite(ttl) || ttl <= 0) return { error: unavailable() };
   const next = {
-    ...creds,
+    ...current,
     access_token: res.json.access_token,
-    refresh_token: res.json.refresh_token || creds.refresh_token,
-    expiry_epoch: Date.now() / 1000 + Number(res.json.expires_in || 3600),
+    refresh_token: typeof res.json.refresh_token === "string" && res.json.refresh_token || creds.refresh_token,
+    expiry_epoch: Date.now() / 1000 + ttl,
   };
-  memCreds = next;
-  return next;
+  let written = false;
+  if (current.source === "wincred" || current.file === antigravityToken()) {
+    next.saved = updatedLogin(current.saved, next);
+    try {
+      if (current.source === "wincred") {
+        written = await writeGenericCredential(WINCRED_TARGET, JSON.stringify(next.saved), 12_000, current.saved);
+        if (version !== generation) return { changed: true, error: unavailable() };
+        if (written) Object.assign(wincred, { at: Date.now(), blob: next.saved });
+      } else {
+        writeSecretFile(current.file, JSON.stringify(next.saved));
+        written = true;
+      }
+    } catch { /* Keep the rotated token in memory while the saved sign-in is unchanged. */ }
+    if (current.source === "wincred" && !written) {
+      const latest = await readStoredCreds(true);
+      if (generation !== version || !sameLogin(latest, original)) return { changed: true, error: unavailable() };
+    }
+  }
+  const identity = knownIdentity(creds.access_token);
+  if (identity) {
+    identities.delete(creds.access_token);
+    identities.set(next.access_token, identity);
+  }
+  memCreds = { saved: written ? next : current, value: next };
+  return { creds: next, refreshed: true };
+}
+
+// A desktop poll and an approved phone can ask for the same renewal at once. Do it
+// once, and back off a refusal without repeatedly presenting the rejected token.
+function refreshAccess(creds) {
+  if (sameLogin(refreshing?.creds, creds)) return refreshing.promise;
+  if (sameLogin(refusal?.creds, creds) && Date.now() < refusal.until) return { error: refusal.error };
+  const version = generation;
+  const request = { creds };
+  request.promise = renew(creds, version).catch(() => ({ error: unavailable() })).then((result) => {
+    if (refreshing === request) {
+      refreshing = null;
+      if (result.error && !result.changed) {
+        const retry = result.error.status.state === "logged_out" ? 300_000 : 30_000;
+        refusal = { creds, error: result.error, until: Math.max(Date.now() + retry, Date.parse(result.error._retryAfter) || 0) };
+      } else refusal = null;
+    }
+    return result;
+  });
+  refreshing = request;
+  return request.promise;
 }
 
 async function getCreds(cfg) {
-  const refreshEnabled = cfg?.adapters?.gemini?.refresh_tokens !== false;
-  const creds = await readStoredCreds();
-  if (!creds) return null;
-  // A refreshed token is reused only while the sign-in it came from is still the saved one, so a
-  // new sign-in or another account is read at once.
-  creds.saved = `${creds.access_token}|${creds.refresh_token}`;
-  if (accessValid(memCreds) && memCreds.saved === creds.saved) return memCreds;
-  if (refreshEnabled && !accessValid(creds) && creds.refresh_token) {
-    const next = await refreshAccess(creds);
-    if (next) return next;
+  const saved = await readStoredCreds();
+  if (!sameLogin(memCreds?.saved, saved)) memCreds = null;
+  const creds = memCreds?.value || saved;
+  if (!creds) return {};
+  if (sameLogin(refusal?.creds, creds) && Date.now() < refusal.until) return { error: refusal.error };
+  if (!accessValid(creds) && creds.refresh_token && cfg?.adapters?.gemini?.refresh_tokens !== false) {
+    return refreshAccess(creds);
   }
-  memCreds = creds;
-  return creds;
+  return accessValid(creds, 0) ? { creds } : { error: expired() };
 }
 
 function authHeaders(token) {
@@ -327,10 +408,10 @@ function planLabel(load) {
 }
 
 function classifyBucket(bucket) {
-  const label = String(bucket.displayName || bucket.bucketId || "");
+  const label = String(bucket.displayName || bucket.name || bucket.bucketId || bucket.id || "");
   const window = String(bucket.window || "");
   const joined = `${label} ${window}`;
-  if (/five.?hour|5h|FIVE_HOUR/i.test(joined)) return { kind: "five_hour", label: "5h" };
+  if (/five.?hour|5[ _-]?h/i.test(joined)) return { kind: "five_hour", label: "5h" };
   if (/week/i.test(joined)) return { kind: "weekly", label: "Weekly" };
   if (/day|daily|RPD/i.test(joined)) return { kind: "daily", label: "Daily" };
   return { kind: "weekly_scoped", label: label || "Quota" };
@@ -538,15 +619,26 @@ function combineWindows(previous, current) {
     - (["weekly", "five_hour"].indexOf(b.kind) < 0 ? 2 : ["weekly", "five_hour"].indexOf(b.kind)));
 }
 
+// Project and plan change much less often than quota. Keep one minute of metadata
+// per host for the same token and client only. Always fetch the actual limits.
+const projects = new Map();
 async function fetchFromHost(host, token, loadBody) {
-  const load = await assistPost(host, token, "loadCodeAssist", loadBody);
-  if (load.status === 401) return { authFailed: true };
-  if (load.status !== 200 || !load.json) return { failed: true, status: load.status };
-  const project = extractProject(load.json), plan = planLabel(load.json);
+  const ide = loadBody?.metadata?.ideType;
+  let info = projects.get(host);
+  if (!info || info.token !== token || info.ide !== ide || Date.now() >= info.until) {
+    const load = await assistPost(host, token, "loadCodeAssist", loadBody);
+    if (load.status === 401) return { authFailed: true };
+    if (load.status === 429) return { failed: true, status: 429, retryAt: parse429Reset(load) };
+    if (load.status !== 200 || !load.json) return { failed: true, status: load.status };
+    info = { token, ide, project: extractProject(load.json), plan: planLabel(load.json), until: Date.now() + 60_000 };
+    projects.set(host, info);
+  }
+  const { project, plan } = info;
   const body = project ? { project } : {};
   let windows = [], lastStatus;
   for (const [method, map] of [["retrieveUserQuotaSummary", mapSummary], ["retrieveUserQuota", mapQuotaBuckets], ["fetchAvailableModels", mapModels]]) {
     const result = await assistPost(host, token, method, body);
+    if ([400, 401, 403].includes(result.status)) projects.delete(host);
     if (result.status === 401) return { authFailed: true };
     if (result.status === 429) return { failed: true, status: 429, plan, windows, retryAt: parse429Reset(result) };
     if (result.status === 200 && result.json) {
@@ -556,34 +648,40 @@ async function fetchFromHost(host, token, loadBody) {
     } else lastStatus = result.status;
     if (method === "retrieveUserQuota" && windows.length) return { ok: true, plan, windows };
   }
+  if (!windows.length) projects.delete(host);
   return windows.length ? { ok: true, plan, windows } : { failed: true, status: lastStatus, plan };
 }
 
 function ideType(creds) {
-  return creds.source === "file" && fileExists(geminiOAuth()) && !fileExists(antigravityToken())
+  return creds.source === "file" && creds.file === geminiOAuth()
     ? "IDE_UNSPECIFIED"
     : "ANTIGRAVITY";
 }
 
 async function fetchUsage(cfg) {
-  const p = probe();
-  let creds;
+  const refreshEnabled = cfg?.adapters?.gemini?.refresh_tokens !== false;
+  let auth;
   try {
-    creds = await getCreds(cfg);
+    auth = await getCreds(cfg);
   } catch {
-    creds = null;
+    return unavailable();
   }
-
-  if (!creds && !p.cli_on_path) {
-    return empty({
-      state: "not_installed",
-      hint: "Install Antigravity CLI, then run: agy",
-    });
-  }
+  if (auth.error) return { ...auth.error };
+  let { creds, refreshed } = auth;
   if (!creds) {
+    if (refreshEnabled) {
+      const reading = await agy.usage();
+      if (reading?.unavailable) return empty({ state: "fetch_failed", message: "Antigravity quota unavailable" });
+      if (reading) return { ...empty({ state: "ok" }), ...reading };
+    } else if ((await agy.status())?.signedIn) {
+      return empty({ state: "unknown", hint: "AGY token refresh is disabled in config.json" });
+    }
+    if (!probe().cli_on_path) {
+      return empty({ state: "not_installed", hint: "Install Antigravity CLI, then run: agy login" });
+    }
     return empty({
       state: "logged_out",
-      hint: "Run: agy  (sign in with Google)",
+      hint: "Run: agy login  (sign in with Google)",
     });
   }
 
@@ -595,7 +693,6 @@ async function fetchUsage(cfg) {
     },
   };
 
-  const refreshEnabled = cfg?.adapters?.gemini?.refresh_tokens !== false;
   let token = creds.access_token;
   let lastFail = null;
   let best = null;
@@ -604,21 +701,21 @@ async function fetchUsage(cfg) {
     let result;
     try { result = await fetchFromHost(host, token, loadBody); }
     catch { lastFail = { failed: true }; continue; }
-    if (result.authFailed && refreshEnabled && creds.refresh_token) {
+    // A secondary host's refusal must not discard a good reading from the first.
+    if (result.authFailed && best) break;
+    if (result.authFailed && !refreshed && refreshEnabled && creds.refresh_token) {
       const next = await refreshAccess(creds);
-      if (next && next.access_token) {
-        creds = next;
-        token = next.access_token;
-        result = await fetchFromHost(host, token, loadBody);
-      }
+      if (next.error) return { ...next.error };
+      creds = next.creds;
+      token = creds.access_token;
+      refreshed = true;
+      try { result = await fetchFromHost(host, token, loadBody); }
+      catch { lastFail = { failed: true }; continue; }
     }
     if (result.authFailed) {
-      // The rejected token is not reused; the next poll reads the saved sign-in again.
-      memCreds = null;
-      return empty({
-        state: "logged_out",
-        hint: "Run: agy  (token expired)",
-      });
+      const error = refreshed ? unavailable() : expired();
+      refusal = { creds, error, until: Date.now() + 60_000 };
+      return { ...error };
     }
     if (result.ok) {
       if (!best) {
@@ -637,8 +734,8 @@ async function fetchUsage(cfg) {
   }
 
   // Quota read before a 429 is kept, unless it is all zero, which can be a placeholder.
-  const limited = !best && lastFail && lastFail.status === 429 ? lastFail : null;
-  if (limited && (limited.windows || []).some((w) => w.used_pct > 0)) best = limited;
+  const limited = lastFail?.status === 429 ? lastFail : null;
+  if (!best && limited && (limited.windows || []).some((w) => w.used_pct > 0)) best = limited;
   if (best) {
     // Which Google account this is, so several saved sign-ins can be told apart.
     const who = creds.account_id ? null : await identityOf(token);
@@ -673,7 +770,7 @@ async function fetchUsage(cfg) {
 async function linkToken(cfg) {
   let creds;
   try {
-    creds = await getCreds(cfg);
+    ({ creds } = await getCreds(cfg));
   } catch {
     return null;
   }
@@ -688,7 +785,11 @@ async function linkToken(cfg) {
 // The Google account of the saved sign-in, when the CLI kept its ID token.
 async function accountRef() {
   const creds = await readStoredCreds();
-  return (creds && (creds.account_id || (knownIdentity(creds.access_token) || {}).sub)) || null;
+  if (!creds) return (await agy.status())?.email || null;
+  return creds.account_id || knownIdentity(creds.access_token)?.sub || null;
 }
 
-module.exports = { id: "gemini", displayName: DISPLAY, probe, fetchUsage, linkToken, accountRef, identityOf, knownIdentity, forgetCredentials };
+module.exports = {
+  id: "gemini", displayName: DISPLAY, probe, fetchUsage, linkToken, accountRef, identityOf,
+  knownIdentity, forgetCredentials, requestRefresh, cliStatus: agy.status,
+};

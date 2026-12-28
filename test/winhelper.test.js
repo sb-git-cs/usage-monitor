@@ -3,6 +3,22 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 const { createHelper } = require("../src/winhelper");
+const { load } = require("./helpers");
+
+test("renewal preserves a Windows credential prefix and requires the original value", { skip: process.platform !== "win32" }, async () => {
+  const text = 'prefix:{"token":{"access_token":"old"}}';
+  const requests = [];
+  const cred = load("src/wincred.js", { "./winhelper": { request: async (_lane, line) => {
+    requests.push(JSON.parse(line));
+    return JSON.stringify({ text, ok: true });
+  } } });
+  const before = await cred.readGenericCredential("test");
+  const next = '{"token":{"access_token":"new"}}';
+  assert.equal(await cred.writeGenericCredential("test", next, 100, before), true);
+  assert.deepEqual(requests.at(-1), { op: "replace", target: "test", text: "prefix:" + next, expected: text });
+  assert.equal(await cred.writeGenericCredential("test", next, 100, { ...before }), false);
+  assert.equal(requests.length, 2);
+});
 
 // A stand-in for UsageMonitorHelper.exe: answer(channel, payload, proc) gives the reply payload for
 // each request line, or undefined to stay silent.
