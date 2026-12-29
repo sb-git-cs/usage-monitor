@@ -506,7 +506,37 @@ function renderQuotaMatrix(s) {
   }
 }
 
+function enabledTime(ms) {
+  const mins = Math.floor(ms / 60000), hours = Math.floor(mins / 60);
+  if (!mins) return ms ? "<1 min" : "0 min";
+  return [hours >= 24 && `${Math.floor(hours / 24)}d`, hours % 24 && `${hours % 24}h`, mins % 60 && `${mins % 60}m`].filter(Boolean).join(" ");
+}
+
+function renderToolHistory(tokens) {
+  const section = $("toolHistory"), rows = $("toolHistoryRows");
+  if (!section || !rows) return;
+  const tools = tokens?.by_provider || {}, times = tokens?.coverage?.timing || {};
+  const ids = [...new Set([...Object.keys(times), ...Object.keys(tools).filter((id) => tools[id].total)])];
+  section.hidden = !ids.length;
+  rows.replaceChildren();
+  if (!ids.length) return;
+  const since = Math.min(...Object.values(times).map((t) => t.since));
+  $("toolHistoryNote").textContent = (Number.isFinite(since) ? `Time switched on since ${sessionTime.format(since)}. ` : "") +
+    "Totals include available older logs. A dash means no token counts were reported.";
+  for (const id of ids.sort((a, b) => (tools[b]?.total || 0) - (tools[a]?.total || 0))) {
+    const when = times[id], tool = tools[id], row = node("tr");
+    const label = node("td", names[id] || id);
+    if (when && !when.enabled) label.append(node("span", " · Off", "fine"));
+    const models = (tokens.models || []).filter((m) => m.provider === id);
+    const list = node("td", models.map((m) => models.length > 1 ? `${m.model} (${formatTokens(m.total)})` : m.model).join(", ") || "—");
+    list.title = models.map((m) => `${m.model} · ${m.total.toLocaleString()} tokens`).join("\n");
+    row.append(label, node("td", when ? enabledTime(when.ms) : "—"), list, node("td", tool?.total ? tool.total.toLocaleString() : "—"));
+    rows.append(row);
+  }
+}
+
 function renderHistory(s) {
+  renderToolHistory(s.tokens);
   const ranked = rankSeries(s.series);
   if (picked !== "auto" && !ranked.some((series) => series.id === picked)) picked = "auto";
 
@@ -549,7 +579,6 @@ function renderHistory(s) {
     if (!ranked.length) {
       history.append(node("p", "No observations in this period yet.", "empty-state"));
       if ($("historyNote")) $("historyNote").textContent = "";
-      return;
     }
 
     for (const series of ranked) {
@@ -580,7 +609,7 @@ function renderHistory(s) {
       history.append(row);
       if (series.id === focusedId) row.focus({ preventScroll: true });
     }
-    if ($("historyNote")) $("historyNote").textContent = "Each square in the strip is that day's highest reading. Select a row to chart it.";
+    if (ranked.length && $("historyNote")) $("historyNote").textContent = "Each square in the strip is that day's highest reading. Select a row to chart it.";
   }
 
   // Peak Hours Chart
@@ -591,6 +620,11 @@ function renderPeakHours(s) {
   const container = $("peakHoursChart");
   if (!container) return;
   container.replaceChildren();
+  // Some older saved months contain daily totals only.
+  const missing = !!s.readings_days && !s.tokens?.hourly?.length;
+  if ($("peakHoursHeading")) $("peakHoursHeading").hidden = missing;
+  container.hidden = missing;
+  if (missing) return;
 
   const hourly = s.tokens?.hourly || Array.from({ length: 24 }, (_, i) => ({ hour: i, tokens: 0, turns: 0 }));
   const maxTokens = Math.max(1, ...hourly.map((h) => h.tokens || h.turns || 0));
@@ -606,7 +640,7 @@ function renderPeakHours(s) {
 
     barWrapper.append(bar);
     const label = node("span", `${h.hour}`, "hourly-label");
-    col.title = `${h.hour}:00 - ${h.tokens ? formatTokens(h.tokens) : `${h.turns} turns`}`;
+    col.title = `${h.hour}:00 · ${formatTokens(h.tokens)} tokens · ${h.turns || 0} responses`;
     col.append(barWrapper, label);
     container.append(col);
   }
@@ -845,10 +879,10 @@ function renderTokenIntelligence(allTokens) {
     summary: { ...selected, cache_efficiency_pct: selected.input + selected.cache_read + selected.cache_write > 0
       ? Math.round(selected.cache_read / (selected.input + selected.cache_read + selected.cache_write) * 1000) / 10 : 0,
       avg_turn_tokens: selected.turns ? Math.round(selected.total / selected.turns) : 0 } } : allTokens;
-  const sources = allTokens?.coverage?.providers || ["claude", "codex"];
+  const sources = [...new Set(models.map((m) => m.provider))];
   if ($("modelCoverage")) $("modelCoverage").textContent = !allTokens ? "Could not read token usage. Try refreshing." : (sources.length
-    ? `Local sources · ${sources.map((id) => id === "gemini" ? "Gemini CLI" : names[id] || id).join(", ")}. Plan percentages do not count toward cost.`
-    : "Enable Claude Code, Codex or Gemini in Settings to see model usage.");
+    ? `Local records from ${sources.map((id) => names[id] || id).join(", ")}. Plan percentages do not count toward cost.`
+    : "No local token counts for this period. See History for enabled tools.");
   const rows = $("modelUsageRows");
   if (rows) {
     rows.replaceChildren();
@@ -1081,7 +1115,7 @@ function render(s) {
   const scale = typeof s.display.scale === "number" ? s.display.scale : 100;
   document.body.style.fontSize = `${14 * scale / 100}px`;
 
-  const note = !s.readings_days ? "" : { overview: "Tokens cover the chosen period. ", usage: "", battery: "", alerts: "" }[activeTab];
+  const note = !s.readings_days ? "" : { overview: "Tokens cover the chosen period. ", usage: "Tool usage covers the chosen period. ", battery: "", alerts: "" }[activeTab];
   $("periodNote").hidden = !s.readings_days || note == null;
   $("periodNote").textContent = `${note}Plan readings, alerts and battery history are kept for a month, so the last ${s.readings_days} days are shown.`;
 
@@ -1222,6 +1256,7 @@ if ($("network")) $("network").onclick = () => api.action("network");
 if ($("openSettings")) $("openSettings").onclick = () => api.action("settings");
 
 if ($("csv")) $("csv").onclick = async () => message(await api.export("csv", period()), "CSV saved.");
+if ($("toolsCsv")) $("toolsCsv").onclick = async () => message(await api.export("tools-csv", period()), "Tool history saved.");
 if ($("json")) $("json").onclick = async () => message(await api.export("json", period()), "JSON saved.");
 if ($("reportExport")) $("reportExport").onclick = async () => message(await api.export("report", period()), "Report saved.");
 if ($("support")) $("support").onclick = async () => message(await api.export("diagnostics", period()), "Support report saved.");

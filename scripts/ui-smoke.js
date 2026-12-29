@@ -1097,6 +1097,20 @@ async function checkInsights() {
     })()`);
     assert.equal(history.days, 1, "a delayed 30-day response cannot replace the latest selection");
     assert.match(history.meta, /Highest reading each day.*6% current/);
+    const tools = await win.webContents.executeJavaScript(`(() => {
+      const since = Date.now() - 6 * 3600000;
+      renderHistory({ series: [], tokens: { by_provider: { gemini: { total: 950 }, grok: { total: 300 } },
+        models: [{ provider: "gemini", model: "gemini-4-neon", total: 950 }, { provider: "grok", model: "grok-4.7-build", total: 300 }],
+        coverage: { timing: { gemini: { ms: 21600000, enabled: true, since }, grok: { ms: 5400000, enabled: false, since },
+          cursor: { ms: 60000, enabled: true, since } } }, hourly: [{ hour: 1, tokens: 1250, turns: 10 }] } });
+      return { rows: [...document.querySelectorAll("#toolHistoryRows tr")].map(row => [...row.cells].map(c => c.textContent)),
+        hourly: document.querySelector("#peakHoursChart .hourly-col").title };
+    })()`);
+    assert.deepEqual(tools.rows, [["Gemini", "6h", "gemini-4-neon", "950"], ["Grok Build · Off", "1h 30m", "grok-4.7-build", "300"],
+      ["Cursor", "1m", "—", "—"]]);
+    assert.match(tools.hourly, /10 responses/);
+    await frame(win);
+    fs.writeFileSync(path.join(output, "history-tools.png"), (await win.webContents.capturePage()).toPNG());
     await visit("alerts");
     assert.ok(await win.webContents.executeJavaScript(`document.getElementById('events').textContent.includes(${JSON.stringify(hostile)})`));
     await visit("sessions");

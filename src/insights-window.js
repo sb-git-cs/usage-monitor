@@ -167,6 +167,17 @@ function generateReport(v) {
   lines.push("", "## Recommendations");
   for (const rec of v.health?.recommendations || []) lines.push(`- **${md(rec.title)}**: ${md(rec.body)}`);
 
+  const timing = Object.entries(v.tokens?.coverage?.timing || {});
+  if (timing.length) {
+    lines.push("", "## Time enabled", "Time follows the tool switches in Settings. Token totals can include earlier imported logs.", "",
+      "| Tool | Tracking from | Time enabled | Tokens |", "|---|---|---:|---:|");
+    for (const [id, { since, ms }] of timing) {
+      const mins = Math.floor(ms / 60000), total = v.tokens.by_provider?.[id]?.total;
+      const duration = ms && !mins ? "<1 min" : `${Math.floor(mins / 60)}h ${mins % 60}m`;
+      lines.push(`| ${tool(id)} | ${md(new Date(since).toLocaleString())} | ${duration} | ${total ? number(total) : "—"} |`);
+    }
+  }
+
   if (projects.length) {
     const SHOWN = 15, rest = projects.slice(SHOWN);
     lines.push("", "## Cost by project", "A project is the folder a session ran in.", "",
@@ -229,12 +240,12 @@ function generateReport(v) {
       `- **Written to cache**: ${number(sm.cache_write)}`,
       `- **Output**: ${number(sm.output)} (reasoning ${number(sm.reasoning)})`,
       `- **Model responses**: ${number(sm.turns)} (${number(sm.avg_turn_tokens)} tokens each on average)`,
-      ...(sm.unpriced ? [`- **Without a published price**: ${number(sm.unpriced)}, not included in the cost`] : []));
+      ...(sm.unpriced ? [`- **Unpriced tokens**: ${number(sm.unpriced)} excluded from cost`] : []));
   }
   if (v.tokens?.pricing) {
     lines.push("", `Costs are what the tokens would cost at the providers' pay-as-you-go API list prices (checked ${md(v.tokens.pricing.checked)}), ` +
       "including cache reads and writes, long-prompt rates and fast mode where the transcripts record them; Codex cache writes are priced at the shortest retention. " +
-      "Subscription plans are not billed per token. * marks a cost that leaves out tokens from a model without a published price." +
+      "Subscription plans are not billed per token. * marks a partial cost where a rate or per-request breakdown was unavailable." +
       (compared?.same_time ? ` The ${compared.span} are counted up to the same time of day.` : compared?.finished ? " The change leaves out today, which is not over." : ""));
   }
   lines.push("", "## Pace and runway", "| Plan and window | Used | Current pace | Safe pace | Resets in | Status |", "|---|---|---|---|---|---|");
@@ -258,7 +269,14 @@ const tokenScans = new Map();
 // The same resolved scan is shared for 30 seconds. Identify it without retaining old results.
 const revisions = new WeakMap();
 let revision = 0;
-const tokenTools = () => ({ claude: providerOn("claude"), codex: providerOn("codex"), gemini: providerOn("gemini") });
+const tokenTools = () => Object.fromEntries(PROVIDERS.map(({ id }) => [id, providerOn(id)]));
+const tokenOptions = (enabled = tokenTools()) => ({ file: ctx.historyFile, enabled, history: ctx.cfg.provider_history });
+
+async function beforeDisable(ids, at) {
+  if (!ctx?.historyFile) return;
+  const enabled = Object.fromEntries(PROVIDERS.map(({ id }) => [id, ids.includes(id) && providerOn(id)]));
+  await tokenReports.call("beforeDisable", { ...tokenOptions(enabled), now: at - 1 }).catch(() => false);
+}
 async function tokensFor(period) {
   // A switch during a slow scan invalidates the result for views and exports alike.
   for (;;) {
@@ -268,8 +286,8 @@ async function tokensFor(period) {
     let cached = tokenScans.get(key);
     if (!cached || Date.now() - cached.at >= TOKENS_TTL_MS) {
       cached = { at: Infinity };
-      cached.result = (isSaved(period) ? tokenReports.call("savedReport", { period, enabled, file: ctx.historyFile })
-        : tokenReports.call("scanTokens", { days: period, enabled })).catch(() => null)
+      cached.result = (isSaved(period) ? tokenReports.call("savedReport", { ...tokenOptions(enabled), period })
+        : tokenReports.call("scanTokens", { ...tokenOptions(enabled), days: period })).catch(() => null)
         .finally(() => { cached.at = Date.now(); });
       tokenScans.set(key, cached);
     }
@@ -287,7 +305,7 @@ function previousFor(days) {
   let entry = comparisons.get(key);
   if (!entry) comparisons.set(key, entry = { at: -Infinity, data: null, running: null });
   if (!entry.running && Date.now() - entry.at >= COMPARISON_TTL_MS) {
-    entry.running = tokenReports.call("previousTotals", { days, enabled, file: ctx.historyFile }).catch(() => null).then((data) => {
+    entry.running = tokenReports.call("previousTotals", { ...tokenOptions(enabled), days }).catch(() => null).then((data) => {
       Object.assign(entry, { at: Date.now(), data: data || entry.data, running: null });
     });
   }
@@ -300,7 +318,7 @@ let months = null;
 function savedMonths() {
   const entry = months ||= { at: -Infinity, data: null, running: null };
   if (ctx.historyFile && !entry.running && Date.now() - entry.at >= COMPARISON_TTL_MS) {
-    entry.running = tokenReports.call("savedMonths", { file: ctx.historyFile, enabled: tokenTools() }).catch(() => null).then((data) => {
+    entry.running = tokenReports.call("savedMonths", tokenOptions()).catch(() => null).then((data) => {
       if (data) {
         data.months.forEach((m, i, all) => {
           const before = all[i + 1];
@@ -319,7 +337,7 @@ let recordedAt = 0;
 async function recordHistory() {
   if (!ctx?.historyFile || Date.now() - recordedAt < RECORD_MS) return;
   const version = selection;
-  const saved = await tokenReports.call("savedMonths", { file: ctx.historyFile, enabled: tokenTools(), maxAge: RECORD_MS }).catch(() => null);
+  const saved = await tokenReports.call("savedMonths", { ...tokenOptions(), maxAge: RECORD_MS }).catch(() => null);
   if (saved && version === selection) recordedAt = saved.recorded;
 }
 
@@ -353,7 +371,7 @@ async function view(period, tab = null, previous = null) {
   // Plan readings, alerts and the battery are kept for a month.
   const days = isSaved(period) ? LOG_DAYS : period;
   const needs = (...tabs) => !tab || tabs.includes(tab);
-  const tokens = needs("tokens", "sessions", "overview", "usage") ? await tokensFor(tab === "usage" ? days : period) : null;
+  const tokens = needs("tokens", "sessions", "overview", "usage") ? await tokensFor(period) : null;
   // Skip shipping a large unchanged table on the ten-second automatic refresh.
   const table = tab === "tokens" || tab === "sessions";
   if (table && tokens && !revisions.has(tokens)) revisions.set(tokens, ++revision);
@@ -370,8 +388,9 @@ async function view(period, tab = null, previous = null) {
   // Six hours at five-minute intervals plus a boundary reading and the live update.
   // Avoid copying weeks of points for tabs that only need the health badge or pace.
   const pacePoints = 75;
-  const series = ctx.insights.report(days, providerOn, ctx.snapshot?.() ?? null, needs("usage") ? Infinity : pacePoints);
-  const pace = tab === "usage" ? series.map((s) => ({ ...s, points: s.points.slice(-pacePoints) })) : series;
+  const series = ctx.insights.report(days, providerOn, ctx.snapshot?.() ?? null, needs("usage") ? Infinity : pacePoints, ctx.cfg.provider_history);
+  const current = series.filter((s) => providerOn(s.provider));
+  const pace = tab === "usage" ? current.map((s) => ({ ...s, points: s.points.slice(-pacePoints) })) : current;
   const now = Date.now();
   const burn = analyzeBurn(pace, now, { paceOnly: !!tab });
   const since = periodStart(now, days);
@@ -423,7 +442,8 @@ async function view(period, tab = null, previous = null) {
     tokenRevision, tokensUnchanged,
     comparison: compare(tokens, earlier?.data, tab ? app.getLocale?.() || undefined : undefined),
     comparison_pending: !!earlier?.running && !earlier.data,
-    tokens: tokensUnchanged ? null : !tab || !tokens ? tokens : tab === "usage" ? { hourly: tokens.hourly }
+    tokens: tokensUnchanged ? null : !tab || !tokens ? tokens : tab === "usage" ? { hourly: tokens.hourly, by_provider: tokens.by_provider,
+      coverage: tokens.coverage, models: tokens.by_model?.map(({ provider, model, total }) => ({ provider, model, total })) }
       : tab === "overview" ? { summary: tokens.summary }
       : tab === "sessions" ? { by_session: tokens.by_session, summary: tokens.summary, pricing: tokens.pricing }
       : { by_model: tokens.by_model, by_company: tokens.by_company, by_provider: tokens.by_provider, by_project: tokens.by_project, pricing: tokens.pricing, since: tokens.since, until: tokens.until,
@@ -472,7 +492,7 @@ function init(context) {
   });
 
   ipcMain.handle("insights:export", async (e, format, value, model) => {
-    if (!own(e) || !["csv", "json", "diagnostics", "report", "battery-csv", "models-csv", "models-daily-csv", "models-json", "sessions-csv", "costs-csv", "projects-csv"].includes(format)) return null;
+    if (!own(e) || !["csv", "json", "diagnostics", "report", "battery-csv", "models-csv", "models-daily-csv", "models-json", "sessions-csv", "costs-csv", "projects-csv", "tools-csv"].includes(format)) return null;
     if (model != null && model !== "all" && !/^[a-f0-9]{16}$/.test(model)) return { error: "Select a valid model." };
     const period = validPeriod(value), days = isSaved(period) ? LOG_DAYS : period;
     const ext = format === "csv" || format.endsWith("-csv") ? "csv" : format === "report" ? "md" : "json";
@@ -484,7 +504,7 @@ function init(context) {
     try {
       let content;
       if (format === "diagnostics") content = JSON.stringify(diagnostic(), null, 2);
-      else if (format.startsWith("models-") || ["sessions-csv", "costs-csv", "projects-csv"].includes(format)) {
+      else if (format.startsWith("models-") || ["sessions-csv", "costs-csv", "projects-csv", "tools-csv"].includes(format)) {
         const data = await tokensFor(period);
         if (!data) return { error: "Could not read token usage. Refresh and try again." };
         const earlier = format !== "projects-csv" ? null : isSaved(period) ? { data: data.previous } : previousFor(period);
@@ -493,8 +513,8 @@ function init(context) {
       }
       else if (format === "report") content = generateReport(await view(period));
       else if (format === "battery-csv") content = ctx.battery.csv(days);
-      else if (format === "json") content = JSON.stringify({ ...JSON.parse(ctx.insights.export(days, format, providerOn)), battery: ctx.battery?.view(days) }, null, 2);
-      else content = ctx.insights.export(days, format, providerOn);
+      else if (format === "json") content = JSON.stringify({ ...JSON.parse(ctx.insights.export(days, format, providerOn, ctx.cfg.provider_history)), battery: ctx.battery?.view(days) }, null, 2);
+      else content = ctx.insights.export(days, format, providerOn, ctx.cfg.provider_history);
       fs.writeFileSync(result.filePath, content, "utf8");
       return { ok: true };
     } catch {
@@ -534,4 +554,4 @@ function open(tab) {
   });
 }
 
-module.exports = { init, open, generateReport, providersChanged, recordHistory };
+module.exports = { init, open, generateReport, providersChanged, recordHistory, beforeDisable };

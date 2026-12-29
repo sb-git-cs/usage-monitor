@@ -2,6 +2,13 @@
 
 ## Objective
 
+## Release 1.25.0 — 2026-12-29
+
+- The provider registry drives Insights. `src/provider-history.js` records changes at startup and in Settings. The first state controls imports before tracking started. New timestamps use inclusive start and exclusive stop. Before disabling, save a snapshot in the report worker for rolling queries without access to the disabled tool.
+- `src/token-sources.js` discovers local files and reads Antigravity and Grok Build. `src/token-records.js` and `src/token-databases.js` handle the other JSON and SQLite formats. Keep counts separate from quota percentages and preserve unpriced models. Per-call prices may be unavailable for a multi-call turn.
+- Saved history remains compatible with version 1 rows. The Gemini reader revision forces a one-time import from Antigravity. Hourly buckets are optional. Only show a saved hourly chart if its tokens reconcile with the daily total.
+- `src/token-index.js` keeps a bounded disposable index of large Claude and Codex files beside the saved totals. Clear saved history removes it. Test switch boundaries, imports, cache invalidation, WAL updates, partial reads and providers with `node --test test/provider-history.test.js`. The Insights smoke test captures `.qa/history-tools.png` from synthetic data.
+
 ## Release 1.24.0 — 2026-12-28
 
 - The Gemini meter recognizes a CLI-managed Antigravity login. `src/agy-cli.js` shares the noninteractive status and usage commands between concurrent requests. A reading lasts up to 30 seconds or the next quota reset. Manual refresh checks the current account immediately. No CLI token is copied to the vault or a phone.

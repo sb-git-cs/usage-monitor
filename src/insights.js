@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const { cacheDir } = require("./paths");
 const { sameReset } = require("./models");
 const { periodStart, firstAt } = require("./report-period");
+const { enabledAt } = require("./provider-history");
 
 const DAY = 86400000;
 // Byte counters and last-success times change every second or poll. On their own they are
@@ -162,7 +163,7 @@ class Insights {
     if (!b.limit || b.used < b.limit * threshold / 100 || this.data.budgetFired[b.start]) return null;
     this.data.budgetFired[b.start] = true; this.dirty = true; this.save(true); return b;
   }
-  report(days = 7, enabled = () => true, snapshot, maxPoints = Infinity) {
+  report(days = 7, enabled = () => true, snapshot, maxPoints = Infinity, history) {
     this.prune();
     const now = this.now();
     const since = periodStart(now, [1, 7, 14, 30].includes(days) ? days : 7);
@@ -177,9 +178,10 @@ class Insights {
     }
     const result = [];
     for (const [id, s] of Object.entries(this.data.series)) {
-      if (!enabled(s.provider)) continue;
+      const on = enabled(s.provider);
+      if (!on && !history) continue;
       const start = Math.max(firstAt(s.points, since), s.points.length - maxPoints);
-      const points = s.points.slice(start);
+      const points = history ? s.points.slice(start).filter((p) => enabledAt(history, s.provider, p.t, on)) : s.points.slice(start);
       if (!points.length) continue;
       const row = { id, ...s, points };
       if (snapshot !== undefined) {
@@ -198,8 +200,8 @@ class Insights {
     }
     return result;
   }
-  export(days, format, enabled) {
-    const series = this.report(days, enabled);
+  export(days, format, enabled, history) {
+    const series = this.report(days, enabled, undefined, Infinity, history);
     if (format === "json") return JSON.stringify({ unit: "quota_percent_used", days, series }, null, 2);
     const cell = (v) => `"${String(v).replace(/"/g, '""').replace(/^[=+@-]/, "'$&")}"`;
     return ["provider,account_ref,window,reset_or_segment,time,used_percent", ...series.flatMap((s) => s.points.map((p) => [s.provider, s.account, s.label, p.cycle, new Date(p.t).toISOString(), p.used].map(cell).join(",")))].join("\n");

@@ -145,7 +145,8 @@ test("months and 90 days come from the saved totals; plan readings stay within t
       scanTokens({ days }) { calls.push(["scanTokens", days]); return { summary: { total: 1 }, hourly: [1] }; },
       savedReport({ period, file }) {
         calls.push(["savedReport", period, file]);
-        return { summary: { total: 5, cost: 2, priced: true }, period, by_model: [], saved: { complete: false, complete_from: "2026-11-23" }, previous: { available: false, reason: "unsaved", days: period, kind: "month", since: 0 } };
+        return { summary: { total: 5, cost: 2, priced: true }, period, hourly: [5], by_model: [], by_provider: { grok: { total: 5 } },
+          saved: { complete: false, complete_from: "2026-11-23" }, previous: { available: false, reason: "unsaved", days: period, kind: "month", since: 0 } };
       },
       savedMonths({ maxAge }) {
         calls.push(["savedMonths", maxAge]);
@@ -164,10 +165,12 @@ test("months and 90 days come from the saved totals; plan readings stay within t
   assert.equal(next.tokensUnchanged, true);
   assert.deepEqual(next.history.months.map((m) => m.change), [null, "up 50%", null, null], "only whole months are compared");
   assert.equal((await module.view(90, "overview")).tokens.summary.total, 5);
-  assert.deepEqual((await module.view("2026-11", "usage")).tokens.hourly, [1], "the hours of the day come from the logs");
+  const history = (await module.view("2026-11", "usage")).tokens;
+  assert.deepEqual(history.hourly, [5], "hourly totals cover the selected month");
+  assert.equal(history.by_provider.grok.total, 5);
   assert.equal((await module.view("2026-13", "battery")).period, 7, "not a month");
   assert.deepEqual([...new Set(asked)], [30, 7]);
-  assert.deepEqual(calls, [["savedReport", "2026-11", "history.json"], ["savedMonths", undefined], ["savedReport", 90, "history.json"], ["scanTokens", 30]]);
+  assert.deepEqual(calls, [["savedReport", "2026-11", "history.json"], ["savedMonths", undefined], ["savedReport", 90, "history.json"]]);
 
   // Recorded in the background only when the last reading is old.
   calls.length = 0;

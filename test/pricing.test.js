@@ -54,11 +54,13 @@ test("Gemini and Grok use their long-prompt prices and the ones announced for 20
   }
   close(costOf("gemini", "gemini-4-carbon", tokens({ input: 1_000_000, cache_read: 1_000_000, output: 1_000_000 })), 24.2);
   close(costOf("gemini", "gemini-4-neon", tokens({ input: 1_000_000, output: 1_000_000 })), 18);
+  close(costOf("gemini", "gemini-4-helium", tokens({ input: 1_000_000, cache_read: 1_000_000, output: 1_000_000 })), 9.075);
   close(costOf("gemini", "gemini-3-flash-preview", tokens({ input: 1_000_000, cache_read: 1_000_000, output: 1_000_000 })), 3.55);
   // Gemini 3.1 Pro's higher price starts over 200,000 prompt tokens; Grok 4.7's at 200,000.
   close(costOf("gemini", "gemini-3.1-pro-preview", tokens({ input: 200_000 })), 0.4);
   close(costOf("gemini", "gemini-3.1-pro-preview", tokens({ input: 200_001 })), 200_001 * 4 / 1e6);
   close(costOf("codex", "xai/grok-4.7", tokens({ input: 199_999 })), 199_999 * 2 / 1e6);
+  assert.equal(costOf("grok", "grok-4.7", { ...tokens({ input: 300_000 }), turns: 3 }), null);
   close(costOf("codex", "xai/grok-4.7", tokens({ input: 100_000, cache_read: 100_000, output: 1000 })), (400_000 + 100_000 + 12_000) / 1e6);
   assert.equal(costOf("gemini", "constructor", tokens({ input: 1 })), null);
 });

@@ -182,3 +182,21 @@ test("a reset time repeated with a second of jitter keeps one segment and the fi
   f.advance(300000); f.i.record(reading("a@example.com", 41, new Date(reset + 300).toISOString()));
   assert.equal(new Set(f.i.report()[0].points.map((p) => p.cycle)).size, 1);
 });
+
+test("History retains past enabled quota readings, excludes the disabled interval and keeps off tools out of live data", (t) => {
+  const f = fixture(t);
+  const reset = new Date(f.now() + 4 * 3600000).toISOString(), start = f.now();
+  f.i.record(reading("client", 10, reset));
+  f.advance(300000);
+  f.i.record(reading("client", 20, reset));
+  f.advance(300000);
+  f.i.record(reading("client", 30, reset));
+  const off = { codex: [[start, true], [start + 300000, false]] };
+  const past = f.i.report(1, () => false, reading("client", 80, reset), Infinity, off);
+  assert.equal(past[0].current, false);
+  assert.deepEqual(past[0].points.map((p) => p.used), [10]);
+  const on = { codex: [...off.codex, [start + 600000, true]] };
+  const json = JSON.parse(f.i.export(1, "json", () => true, on));
+  assert.deepEqual(json.series[0].points.map((p) => p.used), [10, 30]);
+  assert.equal(f.i.report(1)[0].points.length, 3, "filtering leaves the database intact");
+});

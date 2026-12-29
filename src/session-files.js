@@ -1,6 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { pathToFileURL } = require("node:url");
+const { openDb, pbFields, pbBytes, pbNum, pbStr, pbTime, pbMs, asBuffer } = require("./session-binary");
 const { performance } = require("node:perf_hooks");
 const { claudeConfigDir, codexHome, grokHome, cursorCliDir, geminiHome, home } = require("./paths");
 const { clip, baseName } = require("./session-log");
@@ -34,8 +34,6 @@ const GENERATED_MAX = 500;
 const PAD_MS = 5000;
 const STAT_LIMIT = 32;
 const LABELS = { claude: "Claude Code", codex: "Codex", grok: "Grok Build", cursor: "Cursor Agent" };
-// A protobuf message with more fields than this is not one of the records read here.
-const PB_FIELDS = 4096;
 // Antigravity's step states (CortexStepStatus). A step in any other state can still change, so it
 // is read again next time, up to REDO_MAX of them.
 const AGY_DONE = 3;
@@ -462,74 +460,6 @@ function grokEvent(st, line) {
 
 const LINE = { claude: claudeLine, codex: codexLine, "grok-updates": grokUpdate, "grok-events": grokEvent };
 
-// Protobuf, read defensively: every length is checked against the bytes left, a message stops at
-// PB_FIELDS fields, and a field is decoded only when asked for. Fields are [number, wire type,
-// value], the value a number for a varint and a view of the bytes for a length-delimited field.
-function varint(buf, pos) {
-  let v = 0;
-  for (let i = 0, mul = 1; i < 10 && pos < buf.length; i++, mul *= 128) {
-    const b = buf[pos++];
-    v += (b & 0x7f) * mul;
-    if (b < 0x80) return [v, pos];
-  }
-  return null;
-}
-
-function pbFields(buf) {
-  if (!buf) return null;
-  const out = [];
-  let pos = 0;
-  while (pos < buf.length) {
-    const tag = out.length < PB_FIELDS ? varint(buf, pos) : null;
-    if (!tag || tag[0] < 8) return null;
-    const wt = tag[0] % 8;
-    pos = tag[1];
-    if (wt === 0) {
-      const v = varint(buf, pos);
-      if (!v) return null;
-      out.push([Math.floor(tag[0] / 8), 0, v[0]]);
-      pos = v[1];
-    } else if (wt === 2) {
-      const n = varint(buf, pos);
-      if (!n || n[0] > buf.length - n[1]) return null;
-      out.push([Math.floor(tag[0] / 8), 2, buf.subarray(n[1], n[1] + n[0])]);
-      pos = n[1] + n[0];
-    } else if (wt === 1 || wt === 5) {
-      pos += wt === 1 ? 8 : 4;
-      if (pos > buf.length) return null;
-    } else return null;
-  }
-  return out;
-}
-
-function pbGet(fields, no, wt) {
-  for (const f of fields || []) if (f[0] === no && f[1] === wt) return f[2];
-  return undefined;
-}
-
-const pbBytes = (fields, no) => pbGet(fields, no, 2);
-const pbNum = (fields, no) => pbGet(fields, no, 0);
-
-function pbStr(fields, no) {
-  const b = pbBytes(fields, no);
-  return b && b.length <= 8192 ? b.toString("utf8") : "";
-}
-
-// A google.protobuf.Timestamp, in milliseconds.
-function pbTime(buf) {
-  const f = pbFields(buf);
-  const s = pbNum(f, 1);
-  return s > 0 ? s * 1000 + Math.floor((pbNum(f, 2) || 0) / 1e6) : null;
-}
-
-// A field holding milliseconds since 1970, or null for anything else.
-function pbMs(fields, no) {
-  const v = pbNum(fields, no);
-  return v > 1e12 && v < 1e14 ? v : null;
-}
-
-const asBuffer = (v) => (v instanceof Uint8Array ? Buffer.from(v.buffer, v.byteOffset, v.byteLength) : null);
-
 // A top-level string value of a JSON object, found without decoding the rest. A key's quotes are
 // bare only outside strings, so a match is never inside a value, and the arguments' keys are
 // sorted, so the path comes after any nested object: the last match is the top-level key.
@@ -772,14 +702,6 @@ async function zipPictures(file, size) {
   } finally {
     await fh.close();
   }
-}
-
-// Read-only, and nothing made beside the database: one in WAL mode whose -wal holds no frames is
-// opened immutable, which creates no -wal or -shm; one whose -wal holds frames is opened plainly,
-// so the rows still in the -wal are seen.
-function openDb(file, wal) {
-  const { DatabaseSync } = require("node:sqlite");
-  return new DatabaseSync(wal ? file : `${pathToFileURL(file).href}?immutable=1`, { readOnly: true });
 }
 
 const walSig = (stat) => (stat && stat.size > 0 ? `${stat.size}:${stat.mtimeMs}` : "");

@@ -3,6 +3,7 @@ const { configDir, configPath } = require("./paths");
 const { normalizeNet } = require("./net/settings");
 const { displayPrefs } = require("./insights");
 const { PROVIDERS } = require("./models");
+const { recordSettings } = require("./provider-history");
 
 const ALLOWED_INTERVALS = [5, 15, 30, 60];
 const ALERT_THRESHOLDS = [50, 55, 60, 65, 70, 75, 80, 85, 90, 95];
@@ -181,6 +182,7 @@ function save(cfg) {
 function ensure() {
   const raw = readFile();
   const cfg = normalize(raw);
+  cfg.provider_history = recordSettings(raw?.provider_history, cfg.providers_enabled);
   let dirty = JSON.stringify(raw) !== JSON.stringify(cfg);
   const fileVersion = raw && raw.config_version ? Number(raw.config_version) : 0;
   if (fileVersion < 3) {

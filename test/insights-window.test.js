@@ -151,7 +151,7 @@ test("Insights skips transcript scans for device tabs and discards a scan from b
   const switched = await module.view(7, "sessions", fresh.tokenRevision);
   assert.equal(switched.tokensUnchanged, false, "a different tab needs its own fields");
   assert.equal(switched.tokens.summary.total, 8);
-  assert.deepEqual(scans[1], { codex: false, claude: true, gemini: true });
+  assert.deepEqual(scans[1], Object.fromEntries(require("../src/models").PROVIDERS.map(({ id }) => [id, id !== "codex"])));
   assert.deepEqual((await module.view(7, "alerts")).events, []);
   assert.equal((await module.view(7, "overview")).tokens.summary.total, 8);
   assert.equal(scans.length, 2, "the new selection reuses its own scan");

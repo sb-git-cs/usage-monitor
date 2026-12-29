@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.25.0 — 2026-12-29
+
+- **Gemini and Grok in History.** Insights reads Antigravity and Gemini CLI conversations and both generations of Grok Build. Model changes within a session count separately. Existing daily history is retained.
+- **All 12 tools follow Settings.** History shows time enabled, models and recorded tokens for the chosen period. Turning a tool off keeps its earlier usage. Turning it back on leaves out the gap. Switch times start with this version. For tools already on, available older records are imported.
+- **Better reports.** The Models and Sessions tabs, saved months and reports include timestamped local counts from enabled tools. Tools CSV exports the History breakdown. Unpriced models still contribute tokens. A tool with no token counts shows a dash.
+- **Faster repeat scans.** Large unchanged Claude Code and Codex files can be reused across app restarts. Clear saved history removes the new local cache too.
+
 ## 1.24.0 — 2026-12-28
 
 - **Stay signed in to Antigravity.** If `agy login --status` shows your account, Usage Monitor can now read both Gemini limits through AGY, even without a separate token file. AGY manages its sign-in. Use **Refresh now** after changing accounts.

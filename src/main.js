@@ -6,6 +6,7 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const config = require("./config");
+const { recordSettings } = require("./provider-history");
 const poller = require("./poller");
 const { consolidate } = require("./subscription");
 const alerts = require("./alerts");
@@ -1370,7 +1371,21 @@ function bool(value) {
 }
 
 // Applies a patch from the settings window. Every field is checked; unknown ones are ignored.
-function applySettings(patch) {
+// Capture the final enabled interval in the report process before an off
+// switch prevents any further access to that tool. Keep rapid toggles ordered.
+let pendingSettings = Promise.resolve();
+function changeSettings(patch) {
+  const at = Date.now();
+  const change = pendingSettings.then(async () => {
+    const off = config.PROVIDER_IDS.filter((id) => patch?.providers_enabled?.[id] === false && providerOn(id));
+    if (off.length) await insightsWindow.beforeDisable(off, at);
+    return applySettings(patch, at);
+  });
+  pendingSettings = change.catch(() => {});
+  return change;
+}
+
+function applySettings(patch, at = Date.now()) {
   if (!patch || typeof patch !== "object") return settingsView();
   if (["legacy", "combined"].includes(patch.subscription_regime) && patch.subscription_regime !== cfg.subscription_regime) {
     cfg.subscription_regime = patch.subscription_regime;
@@ -1416,6 +1431,7 @@ function applySettings(patch) {
       if (next) turnedOn.push(id);
     }
     if (changed) {
+      cfg.provider_history = recordSettings(cfg.provider_history, cfg.providers_enabled, at);
       // Off: the reading and the sessions go from every window at once. On: a placeholder until the poll answers.
       const kept = (latest?.providers || []).filter((p) => providerOn(p.id) && (!p.pool_reader || providerOn(p.pool_reader)));
       const replacePool = cfg.subscription_regime === "combined" && providerOn("x_subscription") &&
@@ -1795,7 +1811,7 @@ function wireIpc() {
   ipcMain.handle("usage://get-pairing", (e) => (fromFlyout(e) && phone ? withQr(phone.status()) : null));
   const fromSettings = (e) => !!(settingsWin && !settingsWin.isDestroyed() && e.sender === settingsWin.webContents);
   ipcMain.handle("settings:get", (e) => (fromSettings(e) ? settingsView() : null));
-  ipcMain.handle("settings:set", (e, patch) => (fromSettings(e) ? applySettings(patch) : null));
+  ipcMain.handle("settings:set", (e, patch) => (fromSettings(e) ? changeSettings(patch) : null));
   ipcMain.handle("settings:recent-clear", (e) => (fromSettings(e) ? clearRecent() : null));
   ipcMain.handle("settings:phone", (e, op, arg) => {
     if (!fromSettings(e) || !phone) return null;

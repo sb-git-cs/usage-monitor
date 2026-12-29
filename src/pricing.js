@@ -73,7 +73,7 @@ function claudeKey(model) {
 // but group snapshots and provider-qualified names under the model's maker.
 function modelIdentity(provider, model) {
   const raw = String(model || "").trim();
-  const name = raw.toLowerCase().replace(/^(?:anthropic|openai|google|models|xai)\//, "");
+  const name = raw.toLowerCase().replace(/^(?:anthropic|openai|google|models|xai|x-ai|kimi-code|moonshotai|qwen|deepseek)\//, "");
   if (/^(?:claude-|(?:opus|sonnet|haiku|fable|mythos)(?:-|$))/.test(name)) {
     return { company: "Anthropic", key: "claude-" + claudeKey(name) };
   }
@@ -96,7 +96,8 @@ const other = (names, rates, extra = {}) => { for (const n of names) OTHER[n] = 
 const FLASH_2027 = { from: Date.UTC(2027, 0, 1), rates: [1.50, 0.15, 7.50] };
 other(["gemini-4-carbon"], [4, 0.20, 20]);
 other(["gemini-4-neon"], [3, 0.15, 15]);
-other(["gemini-4-hydrogen", "gemini-helium"], [1.50, 0.075, 7.50]);
+// Antigravity records Gemini Helium as gemini-4-helium.
+other(["gemini-4-hydrogen", "gemini-helium", "gemini-4-helium"], [1.50, 0.075, 7.50]);
 other(["gemini-3.8-flash", "gemini-3.6-flash"], [0.75, 0.075, 3.75], { later: FLASH_2027 });
 other(["gemini-3.5-flash-lite"], [0.30, 0.03, 2.50]);
 other(["gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools"], [2, 0.20, 12], { long: { from: 200_001, rates: [4, 0.40, 18] } });
@@ -112,6 +113,9 @@ function costOf(provider, model, item) {
   if (company === "Anthropic") {
     const p = CLAUDE[claudeKey(key)];
     if (!p) return null;
+    // A multi-call turn can exceed a per-request threshold without a single
+    // long prompt. Its token total is known, but the applicable rate is not.
+    if (item.turns > 1 && p.long && prompt > p.long.over) return null;
     let [input, write5m, write1h, read, output] = p.long && prompt > p.long.over ? p.long.rates : p.rates;
     // Fast mode has its own input and output prices; the cache multipliers apply on top.
     if (item.speed === "fast" && p.fast) {
@@ -126,11 +130,13 @@ function costOf(provider, model, item) {
   if (company === "OpenAI") {
     const p = OPENAI[key];
     if (!p) return null;
+    if (item.turns > 1 && p.long && prompt > p.long.over) return null;
     const [input, cached, write, output] = p.long && prompt > p.long.over ? p.long.rates : p.rates;
     return (item.input * input + item.cache_read * cached + item.cache_write * (write ?? input) + item.output * output) / 1e6;
   }
   const p = OTHER[key];
   if (!p) return null;
+  if (item.turns > 1 && p.long && prompt >= p.long.from) return null;
   const [input, cached, output] = p.long && prompt >= p.long.from ? p.long.rates
     : p.later && item.t >= p.later.from ? p.later.rates : p.rates;
   return ((item.input + item.cache_write) * input + item.cache_read * cached + item.output * output) / 1e6;

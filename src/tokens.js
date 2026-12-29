@@ -1,15 +1,19 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { claudeConfigDir, codexHome, geminiHome } = require("./paths");
+const paths = require("./paths");
+const { claudeConfigDir, codexHome } = paths;
+const { count, text, modelName } = require("./token-usage");
+const { sourceFiles, readSource } = require("./token-sources");
+const { fields: recordFields } = require("./token-records");
+const { selected, enabledAt, timings } = require("./provider-history");
+const { createIndex } = require("./token-index");
 const { costOf, modelIdentity, PRICES_CHECKED } = require("./pricing");
 const { periodStart, previousPeriod, dayKey } = require("./report-period");
 const fileCache = new Map();
 const MAX_CACHED_ROWS = 20_000;
 let cachedRows = 0;
 const MAX_FILES = 1000, MAX_LINE = 8 * 1024 * 1024;
-const count = (n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : 0;
-const modelName = (value, fallback) => typeof value === "string" && value.trim() ? value.replace(/[\u0000-\u001f]/g, "").trim().slice(0, 160) : fallback;
 const digest = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
 const empty = () => ({ total: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, turns: 0, cost: 0, unpriced: 0 });
 function parse(text) { try { return JSON.parse(text); } catch { return null; } }
@@ -24,7 +28,6 @@ function usage(u, codex = false) {
     cache_write_1h: codex ? 0 : Math.min(written, count(u.cache_creation?.ephemeral_1h_input_tokens)),
     reasoning: Math.min(output, count(codex ? u.reasoning_output_tokens : u.output_tokens_details?.thinking_tokens)) };
 }
-const text = (value, max = 200) => typeof value === "string" && value.trim() ? value.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, max) : null;
 // meta collects what names the session: its folder and the title the tool gave it. Never message content.
 async function claudeRows(lines, meta = {}) {
   const messages = new Map();
@@ -114,6 +117,7 @@ async function geminiRows(lines, meta) {
 const yieldTurn = () => new Promise((resolve) => setImmediate(resolve));
 async function* transcriptLines(file, state, provider, meta) {
   const fields = {
+    ...recordFields,
     claude: ['"usage"', '"aiTitle"'],
     codex: ['"token_count"', '"turn_context"', '"session_meta"'],
     gemini: ['"tokens"', '"sessionId"', '"summary"'],
@@ -219,19 +223,43 @@ function sessionFile(provider, file) {
   }
   return { file, agent: false };
 }
-async function readTranscript(provider, { file, stat }, coverage) {
+async function readTranscript(provider, entry, coverage) {
+  const { file, stat, kind, wal } = entry;
+  const stamp = wal ? `${wal.mtimeMs}:${wal.size}` : null;
   const cached = fileCache.get(file);
-  if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size) return cached;
+  if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size && cached.stamp === stamp)
+    return entry.meta ? { ...cached, meta: entry.meta } : cached;
+  const index = stat.size >= 1024 * 1024 && ["claude", "codex"].includes(provider) && coverage.index;
+  const indexId = index && digest(`${provider}|${file}`);
+  const hit = index && index.read(indexId, provider, stat);
+  if (hit) {
+    cacheFile(file, hit);
+    return hit;
+  }
   try {
-    const state = { truncated: false }, meta = {};
-    const legacy = provider === "gemini" && file.endsWith(".json");
-    if (legacy && stat.size > 32 * 1024 * 1024) { coverage.skipped_files++; return null; }
-    const lines = legacy ? [await fs.promises.readFile(file, "utf8")] : transcriptLines(file, state, provider, meta);
+    const state = { truncated: false }, meta = entry.meta || {};
     const owner = sessionFile(provider, file);
-    const items = await ({ claude: claudeRows, codex: codexRows, gemini: geminiRows })[provider](lines, meta);
+    let items;
+    if (kind) items = await readSource(entry, meta, state, transcriptLines);
+    else {
+      const legacy = provider === "gemini" && file.endsWith(".json");
+      if (legacy && stat.size > 32 * 1024 * 1024) { coverage.skipped_files++; return null; }
+      const lines = legacy ? [await fs.promises.readFile(file, "utf8")] : transcriptLines(file, state, provider, meta);
+      items = await ({ claude: claudeRows, codex: codexRows, gemini: geminiRows })[provider](lines, meta);
+    }
     const session = digest(`${provider}|${meta.id || owner.file}`);
-    const data = { mtime: stat.mtimeMs, size: stat.size, truncated: state.truncated, session, agent: owner.agent, meta,
-      items: items.map((item) => ({ ...item, provider, session, cost: costOf(provider, item.model, item) })) };
+    if (meta.id) meta.id = digest(meta.id);
+    const sessions = new Map();
+    const data = { mtime: stat.mtimeMs, size: stat.size, stamp, truncated: state.truncated, session, sessions, agent: owner.agent, meta,
+      items: items.map(({ source, ...item }) => {
+        const id = source ? digest(`${provider}|${source.id}`) : session;
+        if (source) {
+          const meta = sessions.get(id) || {};
+          sessions.set(id, { cwd: meta.cwd || source.cwd, title: meta.title || source.title });
+        }
+        return { ...item, key: item.key ? digest(item.key) : null, provider, session: id, cost: costOf(provider, item.model, item) };
+      }) };
+    if (index) index.save(indexId, provider, stat, data);
     cacheFile(file, data);
     await yieldTurn();
     return data;
@@ -254,19 +282,28 @@ async function* transcripts(provider, files, coverage) {
 }
 
 // metas: session id -> { cwd, title, codexId, agents }, from the transcripts read.
-async function scan(provider, root, since, now, coverage, metas) {
-  const files = (await filesIn(root, since, coverage, provider)).sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+async function scan(provider, files, since, now, coverage, metas, include) {
+  const modified = (f) => Math.max(f.stat.mtimeMs, f.wal?.mtimeMs || 0);
+  files.sort((a, b) => modified(b) - modified(a));
   if (files.length > MAX_FILES) coverage.truncated = true;
   const result = [];
   for await (const cached of transcripts(provider, files.slice(0, MAX_FILES), coverage)) {
     if (cached.truncated) coverage.truncated = true;
     let used = false;
-    for (const item of cached.items) if (Number.isFinite(item.t) && item.t >= since && item.t <= now) { result.push(item); used = true; }
+    for (const item of cached.items) if (Number.isFinite(item.t) && item.t >= since && item.t <= now && include(item.t)) {
+      result.push(item);
+      used = true;
+    }
     if (!used || !cached.session) continue;
+    if (cached.sessions.size) {
+      for (const [id, meta] of cached.sessions) metas.set(id, meta);
+      continue;
+    }
     // The session's own transcript names it; a sub-agent's only fills in a missing folder.
     const m = metas.get(cached.session) || { cwd: null, title: null, codexId: null, agents: 0 };
     if (cached.agent) { m.agents++; m.cwd ||= cached.meta.cwd || null; } else {
-      m.cwd = cached.meta.cwd || m.cwd; m.title = cached.meta.title || m.title; m.codexId = cached.meta.id || m.codexId;
+      m.cwd = cached.meta.cwd || m.cwd; m.title = cached.meta.title || m.title;
+      if (provider === "codex") m.codexId = cached.meta.id || m.codexId;
     }
     metas.set(cached.session, m);
   }
@@ -292,7 +329,7 @@ async function codexTitles(codexDir) {
   try { raw = await fs.promises.readFile(path.join(codexDir, "session_index.jsonl"), "utf8"); } catch { return titles; }
   for (const line of raw.split("\n")) {
     const e = parse(line);
-    if (e && typeof e.id === "string" && text(e.thread_name)) titles.set(e.id, text(e.thread_name));
+    if (e && typeof e.id === "string" && text(e.thread_name)) titles.set(digest(e.id), text(e.thread_name));
   }
   return titles;
 }
@@ -358,20 +395,65 @@ function companyBreakdown(models) {
 const PERIODS = [1, 7, 14, 30];
 const folderOf = (value) => typeof value === "function" ? value() : value;
 // Every response between since and until in the enabled tools' logs, each once, with what names its session.
-async function collect(since, until, { enabled, claudeDir, codexDir, geminiDir }) {
-  const coverage = { providers: ["claude", "codex"].filter((id) => enabled[id] !== false), skipped_files: 0, truncated: false };
-  if (enabled.gemini === true) coverage.providers.push("gemini");
+async function collect(since, until, options) {
+  const index = createIndex(options);
+  try { return await collectFromTools(since, until, options, index); }
+  finally { index?.close(); }
+}
+
+async function collectFromTools(since, until, options, index) {
+  const { enabled, history } = options;
+  const coverage = { providers: selected(enabled), skipped_files: 0, truncated: false };
+  if (history) coverage.timing = timings(history, since, until);
   // Files are newest first, so the copy in the resumed session is the one kept.
   const seenKeys = new Set(), metas = new Map(), items = [];
-  const locations = { claude: [claudeDir, "projects"], codex: [codexDir, "sessions", "archived_sessions"], gemini: [geminiDir, "tmp"] };
-  for (const provider of coverage.providers) {
-    const [dir, ...folders] = locations[provider];
-    for (const folder of folders) {
-      for (const item of await scan(provider, path.join(folderOf(dir), folder), since, until, coverage, metas)) {
+  // A tool switched off in the last month can still have usage in the
+  // selected period. Use its saved responses without touching its directory.
+  const active = [...coverage.providers];
+  for (const [provider, snapshot] of Object.entries(options.closed || {})) {
+    const from = Math.max(since, options.startByTool?.[provider] || 0);
+    if (snapshot.partial && active.includes(provider)) continue;
+    if (snapshot.partial && snapshot.until >= from && !active.includes(provider)) {
+      coverage.truncated = true;
+      (coverage.partial ||= []).push(provider);
+    }
+    for (const row of snapshot.rows) {
+      if (row.t < from || row.t > until || row.t > snapshot.until || !enabledAt(history, provider, row.t, false)) continue;
+      if (!coverage.providers.includes(provider)) coverage.providers.push(provider);
+      items.push({ ...row, provider });
+      if (options.sessions?.has(row.session)) metas.set(row.session, options.sessions.get(row.session));
+    }
+  }
+  const locations = { claude: claudeConfigDir, codex: codexHome, gemini: paths.geminiHome, grok: paths.grokHome,
+    cursor: paths.cursorCliDir, copilot: () => process.env.COPILOT_HOME || path.join(paths.home(), ".copilot"),
+    amp: paths.ampDataDir, qwen: paths.qwenHome, kimi: paths.kimiCodeHome, kiro: paths.kiroHome,
+    opencode: paths.opencodeDataDir, windsurf: paths.devinDataDir };
+  const folders = { claude: ["projects"], codex: ["sessions", "archived_sessions"], gemini: ["tmp"] };
+  for (const provider of active) {
+    const changes = history?.[provider], closed = options.closed?.[provider];
+    let from = Math.max(since, options.startByTool?.[provider] || 0);
+    if (changes?.[0]?.[1] === false) from = Math.max(from, changes[1]?.[0] ?? Infinity);
+    // A completed snapshot covers the previous interval in full. Only read
+    // logs new enough to contain a more recent response.
+    if (closed && !closed.partial && from >= closed.from) from = Math.max(from, closed.until + 1);
+    if (from > until) continue;
+    const dir = folderOf(options[provider + "Dir"] || locations[provider]);
+    const state = { skipped_files: 0, truncated: false, index };
+    const include = (t) => enabledAt(history, provider, t, true) && (!closed || closed.partial || t < closed.from || t > closed.until);
+    const accept = async (files) => {
+      for (const item of await scan(provider, files, from, until, state, metas, include)) {
         if (item.key && seenKeys.has(item.key)) continue;
         if (item.key) seenKeys.add(item.key);
         items.push(item);
       }
+    };
+    for (const folder of folders[provider] || []) await accept(await filesIn(path.join(dir, folder), from, state, provider));
+    if (provider !== "claude" && provider !== "codex")
+      await accept(await sourceFiles(provider, dir, from, state, !!options[provider + "Dir"]));
+    if (state.skipped_files || state.truncated) {
+      (coverage.partial ||= []).push(provider);
+      coverage.skipped_files += state.skipped_files;
+      coverage.truncated ||= state.truncated;
     }
   }
   return { items, metas, coverage };
@@ -384,12 +466,13 @@ async function claudeKeepsDays(dir) {
 }
 // Totals of the period before the one scanTokens reports, per tool and per project. A period whose
 // logs may be gone or could not all be read has no totals: it would make the current one look like a rise.
-async function scanPrevious({ days = 7, enabled = {}, claudeDir = claudeConfigDir, codexDir = codexHome, geminiDir = geminiHome, now = Date.now } = {}) {
+async function scanPrevious(options = {}) {
+  const { days = 7, enabled = {}, claudeDir = claudeConfigDir, now = Date.now } = options;
   const numDays = PERIODS.includes(Number(days)) ? Number(days) : 7;
   const { since, until } = previousPeriod(typeof now === "function" ? now() : now, numDays);
   const none = (reason) => ({ days: numDays, since, until, available: false, reason });
   if (numDays > 14 || (enabled.claude !== false && await claudeKeepsDays(folderOf(claudeDir)) < numDays * 2)) return none("history");
-  const { items, metas, coverage } = await collect(since, until, { enabled, claudeDir, codexDir, geminiDir });
+  const { items, metas, coverage } = await collect(since, until, options);
   if (coverage.skipped_files || coverage.truncated) return none("partial");
   const summary = empty(), tools = {}, projects = {}, sessions = new Set();
   for (const item of items) {
@@ -402,13 +485,14 @@ async function scanPrevious({ days = 7, enabled = {}, claudeDir = claudeConfigDi
     summary: { ...finish(summary), sessions: sessions.size }, by_provider: each(tools), by_project: each(projects) };
 }
 
-async function scanTokens({ days = 7, enabled = {}, claudeDir = claudeConfigDir, codexDir = codexHome, geminiDir = geminiHome, now = Date.now } = {}) {
+async function scanTokens(options = {}) {
+  const { days = 7, enabled = {}, codexDir = codexHome, now = Date.now } = options;
   const nowMs = typeof now === "function" ? now() : now;
   const numDays = PERIODS.includes(Number(days)) ? Number(days) : 7;
   const today = new Date(nowMs), since = periodStart(nowMs, numDays);
   const firstDay = new Date(since);
   firstDay.setHours(0, 0, 0, 0);
-  const { items, metas, coverage } = await collect(since, nowMs, { enabled, claudeDir, codexDir, geminiDir });
+  const { items, metas, coverage } = await collect(since, nowMs, options);
   const titles = enabled.codex === false ? new Map() : await codexTitles(folderOf(codexDir));
   return summarise(items, { metas, titles, coverage, days: numDays, since, until: nowMs, firstDay, today });
 }
@@ -430,10 +514,16 @@ function summarise(items, { metas, titles, coverage, days: numDays, since, until
     add(session, item); session.first = Math.min(session.first, item.t); session.last = Math.max(session.last, item.last ?? item.t);
     const sm = session.models.get(key) || { ...empty(), id: m.id, model: item.model };
     add(sm, item); session.models.set(key, sm); sessions.set(item.session, session);
-    if (item.date) continue;
+    if (item.date) {
+      for (const [hour, tokens, turns] of item.hours || []) {
+        hourly[hour].tokens += tokens;
+        hourly[hour].turns += turns;
+      }
+      continue;
+    }
     const hour = hourly[instant.getHours()];
     hour.tokens += item.input + item.output + item.cache_read + item.cache_write;
-    hour.turns++;
+    hour.turns += item.turns ?? 1;
   }
   const prompt = summary.input + summary.cache_read + summary.cache_write;
   summary.cache_efficiency_pct = prompt > 0 ? Math.round(summary.cache_read / prompt * 1000) / 10 : 0;
@@ -499,7 +589,16 @@ function modelExport(tokens, format, selected = "all", previous = null) {
   const fields = (m) => [m.turns, m.total, m.input, m.cache_read, m.cache_write, m.output, m.reasoning, usd(m)];
   const head = ["observations", "total_tokens", "input_uncached", "cache_read", "cache_write", "output", "reasoning_subset", "api_cost_usd"];
   let header, rows;
-  if (format === "costs-csv") {
+  if (format === "tools-csv") {
+    const timing = tokens?.coverage?.timing || {}, tools = tokens?.by_provider || {};
+    header = ["provider", "tracking_from", "enabled_seconds", "models", ...head];
+    const ids = new Set([...Object.keys(timing), ...Object.keys(tools).filter((id) => tools[id].total)]);
+    rows = [...ids].map((id) => {
+      const time = timing[id], totals = tools[id];
+      return [id, iso(time?.since), time ? time.ms / 1000 : "", models.filter((m) => m.provider === id).map((m) => m.model).join(" + "),
+        ...(totals?.total ? fields(totals) : head.map(() => ""))];
+    });
+  } else if (format === "costs-csv") {
     header = ["company", "model", "sources", "total_tokens", "unpriced_tokens", "api_cost_usd"];
     rows = companyBreakdown(models).flatMap((g) => g.models.map((m) => [g.company, m.model, m.sources.join(" + "), m.total, m.unpriced,
       m.total > m.unpriced ? m.cost.toFixed(9) : ""]));

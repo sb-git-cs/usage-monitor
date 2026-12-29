@@ -113,6 +113,21 @@
     </div>
     <!-- HISTORY -->
     <div id="tab-usage" class="tab-panel" role="tabpanel">
+      <section class="section-card" id="toolHistory" hidden>
+        <div class="section-head">
+          <div>
+            <h2>Model usage by tool</h2>
+            <p class="fine" id="toolHistoryNote"></p>
+          </div>
+          <button id="toolsCsv" class="btn btn-secondary">Tools CSV</button>
+        </div>
+        <div class="table-container">
+          <table class="data-table tool-history" aria-label="Enabled time and tokens by tool">
+            <thead><tr><th>Tool</th><th>Time enabled</th><th>Models</th><th>Tokens</th></tr></thead>
+            <tbody id="toolHistoryRows"></tbody>
+          </table>
+        </div>
+      </section>
       <section class="section-card">
         <div class="section-head">
           <div>
@@ -154,9 +169,9 @@
         <div id="history"></div>
         <p id="historyNote" class="fine"></p>
 
-        <div class="sub-head mt-lg">
+        <div id="peakHoursHeading" class="sub-head mt-lg">
           <h3>Activity by hour</h3>
-          <p class="fine">Turns recorded in each hour of the day, local time.</p>
+          <p class="fine">Tokens recorded in each hour of the day, local time.</p>
         </div>
         <div id="peakHoursChart" class="bar-chart-strip"></div>
       </section>

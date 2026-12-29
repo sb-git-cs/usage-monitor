@@ -788,6 +788,13 @@ canvas#trend:focus-visible { outline-offset: -3px; }
   background: var(--surface-hover);
 }
 
+.tool-history :is(th, td):not(:nth-child(3)) { white-space: nowrap; width: 1%; }
+.tool-history td:nth-child(3) { overflow-wrap: anywhere; }
+.tool-history :is(th, td):last-child { text-align: right; }
+.tool-history td:last-child { color: var(--accent); font-weight: 650; }
+#peakHoursHeading[hidden], #peakHoursChart[hidden], #toolHistory[hidden] { display: none; }
+#toolsCsv { white-space: nowrap; }
+
 .status-pill {
   display: inline-block;
   padding: 2px 7px;
