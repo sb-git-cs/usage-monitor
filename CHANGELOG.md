@@ -5,6 +5,7 @@
 - **See when a plan renews or ends.** Each card in the panel shows the date and the days left, where the tool reports it. A cancelled plan is highlighted: **Cancelled · ends Mar 4**, with **Renewal needed to keep this plan**. A plan that renews by itself says so, an overdue payment is pointed out, and a plan that has ended stays marked for 30 days. On a short screen the cancelled and overdue lines stay visible.
 - **What each tool reports.** Codex gives the date and whether the plan renews. Cursor does too for plans it bills by the month. For yearly plans, and for plans merged with xAI (also shown on the Grok Build card), only the end of the billing period is known. Windsurf and Amp give that date as well. Claude Code, Gemini, Copilot and the other tools give no date, and the plan badge's tooltip says so. Dates are never estimated.
 - Dates are read about once an hour, every ten minutes for a cancelled plan, and right away with **Refresh now**.
+- `js-yaml`, which the updater uses to read update files, was updated for a new security advisory.
 
 ## 1.25.0 — 2026-12-29
 
