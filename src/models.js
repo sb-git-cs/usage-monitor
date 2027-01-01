@@ -52,6 +52,16 @@ function sameReset(a, b) {
   return a === b || Math.abs(Date.parse(a) - Date.parse(b)) < 5 * 60_000;
 }
 
+// When a plan renews or ends, as its provider reports it. renews is null when the provider gives a
+// date without saying what happens then. With nothing reported the result is null, never a guess.
+function renewalOf({ endsAt, renews, overdue } = {}) {
+  const end = Date.parse(endsAt);
+  const ends_at = Number.isFinite(end) ? new Date(end).toISOString() : null;
+  const known = typeof renews === "boolean" ? renews : null;
+  if (!ends_at && known == null && overdue !== true) return null;
+  return { ends_at, renews: known, ...(overdue === true ? { overdue: true } : {}) };
+}
+
 function emptyProvider(id, displayName, status) {
   return {
     id,
@@ -129,6 +139,7 @@ const UsageModels = {
   remainingPct,
   shownPct,
   percentage,
+  renewalOf,
   emptyProvider,
   currentWindow,
   isAlerting,

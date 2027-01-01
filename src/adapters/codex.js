@@ -1,12 +1,17 @@
 const fs = require("fs");
 const { codexAuth, cliOnPath, fileExists } = require("../paths");
-const { windowOf, emptyProvider, percentage } = require("../models");
+const { windowOf, emptyProvider, percentage, renewalOf } = require("../models");
 const { getJson } = require("../http");
 const { jwtExpMs } = require("../jwt");
+const { renewalReader } = require("../plan-renewal");
 
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 // Each banked reset with its dates; the usage response only counts them.
 const RESETS_URL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+// The saved sign-in also carries an end date, but only from when it was last checked: it can be
+// weeks behind and name a day that has passed on a plan that still runs. Only this answer is used.
+const SUBSCRIPTION_URL = "https://chatgpt.com/backend-api/subscriptions";
+const renewals = renewalReader();
 // Dates change only when a reset is granted, used or expires, so the list is asked for again when
 // the count changes or after an hour, and a failed read is retried after ten minutes.
 const RESETS_TTL_MS = 60 * 60_000;
@@ -83,6 +88,18 @@ async function loadBanked(headers, account, count) {
   }
   Object.assign(bankedCache, { key, at: Date.now(), list });
   return list;
+}
+
+// An account that never had a plan has no end date and reports will_renew false; it is not cancelled.
+function mapRenewal(body) {
+  if (!body || typeof body !== "object" || !("active_until" in body)) return undefined;
+  if (!isoOrNull(body.active_until)) return null;
+  return renewalOf({ endsAt: body.active_until, renews: body.will_renew, overdue: body.is_delinquent });
+}
+
+async function loadRenewal(headers, account) {
+  const res = await getJson(`${SUBSCRIPTION_URL}?account_id=${encodeURIComponent(account)}`, { ...headers, Accept: "application/json" });
+  return res.status === 200 ? mapRenewal(res.json) : undefined;
 }
 
 function mapWham(body, banked = null) {
@@ -226,7 +243,12 @@ async function fetchUsage() {
     });
   }
   const count = Number(res.json.rate_limit_reset_credits && res.json.rate_limit_reset_credits.available_count);
-  const mapped = mapWham(res.json, count > 0 ? await loadBanked(headers, tokens.account_id, count) : null);
+  const [banked, renewal] = await Promise.all([
+    count > 0 ? loadBanked(headers, tokens.account_id, count) : null,
+    tokens.account_id ? renewals.read(tokens.account_id, () => loadRenewal(headers, tokens.account_id)) : null,
+  ]);
+  const mapped = mapWham(res.json, banked);
+  if (renewal) mapped.renewal = renewal;
   if (!mapped.windows.length) {
     // Without rate_limit the body is a changed or error response, and the last good reading is
     // kept. With it but no window, the plan reports no limits.

@@ -3,7 +3,7 @@ const path = require("path");
 const paths = require("../paths");
 const accounts = require("../accounts");
 const { readValue } = require("../cursor-local");
-const { windowOf, emptyProvider } = require("../models");
+const { windowOf, emptyProvider, renewalOf } = require("../models");
 const { postJson } = require("../http");
 
 const DISPLAY = "Windsurf";
@@ -85,7 +85,9 @@ function mapUserStatus(userStatus) {
     windows.push(windowOf({ kind: "credits", label: `Extra usage $${(overage / 1e6).toFixed(2)}`, usedPct: null, resetsAt: null }));
   }
   const email = userStatus && typeof userStatus.email === "string" ? userStatus.email.trim() : "";
-  return { plan: planOf(info.planName), windows, email };
+  const plan = planOf(info.planName);
+  const renewal = /^free$/i.test(plan || "") ? null : renewalOf({ endsAt: status.planEnd });
+  return { plan, windows, email, ...(renewal ? { renewal } : {}) };
 }
 
 // The editor's saved plan info, written at launch.
@@ -112,6 +114,7 @@ function provider(mapped, extra) {
     status: mapped.windows.length ? { state: "ok" } : { state: "ok", hint: "No metered limits" },
     plan: mapped.plan,
     windows: mapped.windows,
+    ...(mapped.renewal ? { renewal: mapped.renewal } : {}),
     fetched_at: new Date().toISOString(),
     source: "api",
     ...extra,

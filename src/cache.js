@@ -1,6 +1,6 @@
 const fs = require("fs");
 const { cacheDir, snapshotCachePath, alertStatePath } = require("./paths");
-const { PROVIDERS, windowOf } = require("./models");
+const { PROVIDERS, windowOf, renewalOf } = require("./models");
 
 function readJson(file) {
   try {
@@ -29,15 +29,17 @@ function writeJson(file, data, sig = null) {
 }
 
 function snapshotSig(snapshot) {
-  return JSON.stringify([snapshot.subscription_regime || "legacy", (snapshot.providers || []).map((p) => [p.id, p.cache_scope, p.status && p.status.state, p.plan, p.windows, p.shared_weekly])]);
+  return JSON.stringify([snapshot.subscription_regime || "legacy", (snapshot.providers || []).map((p) => [p.id, p.cache_scope, p.status && p.status.state, p.plan, p.renewal, p.windows, p.shared_weekly])]);
 }
+
+const savedRenewal = (r) => renewalOf({ endsAt: r.ends_at, renews: r.renews, overdue: r.overdue });
 
 function loadSnapshot() {
   const data = readJson(snapshotCachePath());
   if (!data || !Array.isArray(data.providers)) return null;
   const normalizeProviders = (items) => items.filter((p) => p && PROVIDERS.some((known) => known.id === p.id) &&
     Array.isArray(p.windows) && p.status && typeof p.status.state === "string" &&
-    Number.isFinite(Date.parse(p.fetched_at))).map((p) => ({ ...p, windows: p.windows
+    Number.isFinite(Date.parse(p.fetched_at))).map((p) => ({ ...p, ...(p.renewal ? { renewal: savedRenewal(p.renewal) } : {}), windows: p.windows
       .filter((w) => w && typeof w.kind === "string" && typeof w.label === "string")
       .map((w) => {
         const win = windowOf({ kind: w.kind, label: w.label, usedPct: w.used_pct, resetsAt: w.resets_at });

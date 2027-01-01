@@ -39,6 +39,7 @@ const folderMenu = require("./folder-menu");
 const claude = require("./adapters/claude");
 const codex = require("./adapters/codex");
 const gemini = require("./adapters/gemini");
+const planRenewal = require("./plan-renewal");
 const grok = require("./adapters/grok");
 const cursor = require("./adapters/cursor");
 const { formatRateShort } = require("./net/format");
@@ -1108,6 +1109,7 @@ function providerOn(id) {
 }
 
 function refreshNow() {
+  planRenewal.requestRefresh();
   if (providerOn("gemini")) gemini.requestRefresh();
   return poll && poll.refresh();
 }

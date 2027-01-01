@@ -19,6 +19,8 @@ const snapshot = {
   ],
 };
 snapshot.providers.find((p) => p.id === "grok").shared_weekly = win("weekly", "Weekly", 55, 3 * 1440 + 60);
+snapshot.providers.find((p) => p.id === "codex").renewal = { ends_at: inMin(12 * 1440 + 300), renews: false };
+snapshot.providers.find((p) => p.id === "cursor").renewal = { ends_at: inMin(19 * 1440 + 300), renews: true };
 for (const p of snapshot.providers) p.fetched_at = fetched;
 const batteryPoints = Array.from({ length: 48 }, (_, i) => ({ t: now - (47 - i) * 2.5 * MIN, present: true, percent: Math.round((84 - i * 0.55) * 10) / 10,
   state: "discharging", seconds: 3 * 3600 + 40 * 60, source: "power", g: false }));

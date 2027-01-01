@@ -296,19 +296,27 @@ function creditsHtml(w) {
   if (!banked.length) return `<div class="credits">${escapeHtml(w.label)}</div>`;
   const titles = [...new Set(banked.map((b) => b.title || ""))];
   const shared = titles.length === 1 && titles[0] ? titles[0] : "";
-  const day = (iso) => new Date(Date.parse(iso)).toLocaleDateString([], { month: "short", day: "numeric" });
-  const left = (iso) => {
-    const ms = Date.parse(iso) - now;
-    return ms >= 86400000 ? `${Math.floor(ms / 86400000)}d left` : `${formatEta(iso)} left`;
-  };
   const rows = banked.slice(0, BANKED_SHOWN).map((b) => {
     const granted = formatWhen(b.granted_at);
     const tip = `${b.title || "Banked reset"} · expires ${formatWhen(b.expires_at)}${granted ? ` · granted ${granted}` : ""}`;
     const what = shared ? "" : `${b.title || "Banked reset"} · `;
-    return `<li title="${escapeHtml(tip)}"><span class="banked-when">${escapeHtml(`${what}Expires ${day(b.expires_at)}`)}</span><span class="banked-left">${escapeHtml(left(b.expires_at))}</span></li>`;
+    return `<li title="${escapeHtml(tip)}"><span class="banked-when">${escapeHtml(`${what}Expires ${formatDay(b.expires_at, now)}`)}</span><span class="banked-left">${escapeHtml(timeLeft(b.expires_at, now))}</span></li>`;
   });
   if (banked.length > BANKED_SHOWN) rows.push(`<li class="banked-more">+${banked.length - BANKED_SHOWN} more</li>`);
   return `<div class="credits banked"><div class="banked-head">${escapeHtml(w.label)}${shared ? ` <span class="banked-title">· ${escapeHtml(shared)}</span>` : ""}</div><ul class="banked-list">${rows.join("")}</ul></div>`;
+}
+
+// When the plan renews or ends. A cancelled plan also says that it has to be renewed.
+function renewalHtml(p) {
+  const r = renewalNote(p);
+  if (!r) return "";
+  return `<div class="renewal${r.tone ? ` ${r.tone}` : ""}" title="${escapeHtml(r.title)}"><div class="renewal-line"><span class="renewal-when">${escapeHtml(r.text)}</span>${r.left ? `<span class="renewal-left">${escapeHtml(r.left)}</span>` : ""}</div>${r.note ? `<div class="renewal-note">${escapeHtml(r.note)}</div>` : ""}</div>`;
+}
+
+// The plan badge's tooltip says when a paid plan's renewal is not known.
+function planTitle(p) {
+  if (!p.plan) return "";
+  return p.renewal || /^free$/i.test(p.plan) || p.id === "x_subscription" ? p.plan : `${p.plan} · renewal date not reported`;
 }
 
 // A chip opens the same panel as the tray and points to the matching card.
@@ -391,7 +399,7 @@ function render(snapshot) {
     const age = stale && Number.isFinite(p.status.age_secs) ? ` · saved ${formatAgo(Date.now() - p.status.age_secs * 1000)}` : "";
     const priority = state === "ok" && overview.atRisk.includes(p.display_name);
     parts.push(`<section class="provider accent-${escapeHtml(p.id)}${priority ? " at-risk" : ""}${stale ? " cached" : ""}" data-id="${escapeHtml(p.id)}" role="button" tabindex="0" aria-label="Open ${escapeHtml(p.display_name)} usage page" title="Open the ${escapeHtml(p.display_name)} usage page">
-      <div class="p-head"><span class="p-name"><span class="tool-symbol">${mark(p.id)}</span><span>${escapeHtml(p.display_name)}</span></span><span class="p-meta"><span class="p-plan" title="${escapeHtml(p.plan || "")}">${escapeHtml(p.plan || "")}</span>${stale ? `<span class="pill warn" title="The last reading failed; showing saved readings${escapeHtml(age)}">stale</span>` : ""}</span></div>`);
+      <div class="p-head"><span class="p-name"><span class="tool-symbol">${mark(p.id)}</span><span>${escapeHtml(p.display_name)}</span></span><span class="p-meta"><span class="p-plan" title="${escapeHtml(planTitle(p))}">${escapeHtml(p.plan || "")}</span>${stale ? `<span class="pill warn" title="The last reading failed; showing saved readings${escapeHtml(age)}">stale</span>` : ""}</span></div>`);
     const fetched = Date.parse(p.fetched_at);
     if (Number.isFinite(fetched) && (stale || state === "ok")) {
       parts.push(`<div class="read-time${stale || Date.now() - fetched >= 120000 ? " delayed" : ""}">${stale ? "Saved" : "Updated"} ${formatAgo(fetched)}</div>`);
@@ -430,6 +438,7 @@ function render(snapshot) {
       if (hint) extras.unshift(`<div class="hint">${escapeHtml(hint)}${stale ? " · showing saved readings" : ""}</div>`);
       extras.forEach((html) => parts.push(html));
     }
+    parts.push(renewalHtml(p));
     parts.push("</section>");
   }
   const html = parts.join("");

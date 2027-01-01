@@ -247,6 +247,7 @@ html.side-panel, html.side-panel body { width: 100%; height: 100%; overflow: hid
 .flyout.fit-dense-1 .metrics { row-gap: 4px; }
 .flyout.fit-dense-2 .net-top, .flyout.fit-dense-2 .caption-detail, .flyout.fit-dense-2 .forecast,
 .flyout.fit-dense-2 .credits, .flyout.fit-dense-2 .battery-chart,
+.flyout.fit-dense-2 .renewal:not(.ending), .flyout.fit-dense-2 .renewal-note,
 .flyout.fit-dense-2 .session-recent:not(.expanded) .recent-extra { display: none; }
 /* Room left after the second step shows the chart again, at a height that fits. */
 .flyout.fit-dense-2.fit-chart .battery-chart { display: block; }
@@ -262,7 +263,8 @@ html.side-panel, html.side-panel body { width: 100%; height: 100%; overflow: hid
 .read-time { display: none; color: var(--muted); font-size: 11px; margin: -1px 0 7px; }
 .read-time.delayed { display: block; color: var(--warn-text); }
 .flyout.show-details .read-time, .flyout.show-details .p-account,
-.flyout.show-details .forecast, .flyout.show-details .credits { display: block; }
+.flyout.show-details .forecast, .flyout.show-details .credits,
+.flyout.show-details .renewal:not(.ending), .flyout.show-details .renewal-note { display: block; }
 .flyout.fit-dense-1 .at-risk + .tile-sub { display: block; }
 .flyout.fit-dense-1 .tile { justify-content: center; }
 .row-label { font-weight: 600; white-space: nowrap; max-width: 110px; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
@@ -282,6 +284,12 @@ html.side-panel, html.side-panel body { width: 100%; height: 100%; overflow: hid
   margin-top: 8px; padding: 5px 8px; border-radius: 6px; font-size: 11px; line-height: 1.4; color: var(--warn-text);
   background: color-mix(in srgb, var(--warn) 12%, transparent);
 }
+.renewal { margin-top: 8px; font-size: 11px; line-height: 1.4; color: var(--muted); }
+.renewal-line { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+.renewal-when { min-width: 0; }
+.renewal-left { flex: none; white-space: nowrap; }
+.renewal.ending { padding: 5px 8px; border-radius: 6px; color: var(--warn-text); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.renewal.ending .renewal-line { font-weight: 650; }
 .credits { margin-top: 8px; font-size: 11.5px; color: var(--text-2); }
 .banked-title { color: var(--muted); }
 .banked-list { list-style: none; margin: 3px 0 0; padding: 0; display: grid; row-gap: 1px; }

@@ -83,6 +83,50 @@ function formatWhen(iso) {
   return new Date(t).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
+// "Mar 4", with the year when it is not this one.
+function formatDay(iso, now = Date.now()) {
+  const d = new Date(Date.parse(iso));
+  const year = d.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" };
+  return d.toLocaleDateString([], { month: "short", day: "numeric", ...year });
+}
+
+// "13d left", or the hours and minutes on the last day.
+function timeLeft(iso, now = Date.now()) {
+  const ms = Date.parse(iso) - now;
+  return ms >= 86400000 ? `${Math.floor(ms / 86400000)}d left` : `${formatEta(iso)} left`;
+}
+
+// What a card says about a plan's renewal, or null. A plan that ended stays on the card for 30 days.
+// A date that has passed on a plan that renews says nothing until the next answer has the new one.
+const ENDED_SHOWN_MS = 30 * 86400000;
+function renewalNote(p, now = Date.now()) {
+  const r = p.renewal;
+  if (!r) return null;
+  const at = Date.parse(r.ends_at);
+  const dated = Number.isFinite(at);
+  const past = dated && at <= now;
+  const day = dated ? formatDay(r.ends_at, now) : "";
+  const when = dated ? formatWhen(r.ends_at) : "";
+  const left = dated && !past ? timeLeft(r.ends_at, now) : "";
+  if (r.renews === false) {
+    if (past && now - at > ENDED_SHOWN_MS) return null;
+    if (past) {
+      return { tone: "ending", text: `Cancelled · ended ${day}`, left, note: "Renew to use this plan again",
+        title: `${p.display_name} reported that this plan would end ${when} and not renew.` };
+    }
+    return { tone: "ending", text: dated ? `Cancelled · ends ${day}` : "Cancelled", left, note: "Renewal needed to keep this plan",
+      title: dated ? `This plan won't renew. It ends ${when}.` : "This plan won't renew." };
+  }
+  if (r.overdue) {
+    return { tone: "ending", text: "Payment overdue", left: "", note: "Pay to keep this plan", title: `${p.display_name} reports a failed or missing payment.` };
+  }
+  if (past) return null;
+  if (r.renews) {
+    return { tone: "", text: dated ? `Renews automatically ${day}` : "Renews automatically", left, note: "", title: dated ? `Renews ${when}. Nothing to do.` : "Nothing to do." };
+  }
+  return { tone: "", text: `Billing period ends ${day}`, left, note: "", title: `Ends ${when}. ${p.display_name} doesn't report whether the plan renews.` };
+}
+
 function formatAgo(ms) {
   if (!Number.isFinite(ms)) return "";
   const secs = Math.max(0, Math.round((Date.now() - ms) / 1000));

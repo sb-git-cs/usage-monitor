@@ -55,11 +55,13 @@ const netSummary = {
 };
 const snapshot = { providers: [
   { id: "claude", display_name: "Claude Code", status: { state: "ok" }, plan: '<img src="x" onerror="window.injected=true">',
+    renewal: { ends_at: new Date(Date.now() + 86400000 * 20.5).toISOString(), renews: true },
     account: "alice@example.com", accounts: [{ id: "alice@example.com", label: "alice@example.com", active: true }, { id: "bob@example.com", label: hostile, active: false }], windows: [
     { kind: "five_hour", label: "5h", used_pct: 25, remaining_pct: 75, resets_at: future },
     { kind: "weekly", label: "Weekly", used_pct: 90, remaining_pct: 10, resets_at: future },
   ] },
-  { id: "codex", display_name: "Codex", status: { state: "ok" }, windows: [
+  { id: "codex", display_name: "Codex", status: { state: "ok" }, plan: "Plus",
+    renewal: { ends_at: new Date(Date.now() + 86400000 * 11.5).toISOString(), renews: false }, windows: [
     { kind: "five_hour", label: "5h", used_pct: 80, remaining_pct: 20, resets_at: future, forecast_at: new Date(Date.now() + 1800000).toISOString(), burn_per_hour: 40 },
     // Banked resets: one has expired since the reading, so two are listed, soonest first.
     { kind: "credits", label: "Banked resets ×3", used_pct: null, remaining_pct: null, resets_at: null, banked: [
@@ -85,6 +87,46 @@ const batteryPoints = [
 const batteryView = { latest: batteryPoints.at(-1), points: batteryPoints, sessions: require("../src/battery-model").sessions(batteryPoints) };
 const systemSummary = { cpu: 42, mem: 67, gpuPresent: true, gpu: 18, disk: 9, space: 84,
   disks: [{ name: "0 C:", busy: 9 }], volumes: [{ name: '<img src="x" onerror="window.injected=true">', used: 84 * 1024 ** 3, size: 100 * 1024 ** 3 }] };
+
+// A card says when its plan renews or ends; a cancelled plan also says that it has to be renewed.
+async function checkRenewals(win) {
+  const at = (days) => new Date(Date.now() + 86400000 * days).toISOString();
+  const day = (days) => win.webContents.executeJavaScript(`formatDay(${JSON.stringify(at(days))})`);
+  const read = async () => Object.fromEntries(await win.webContents.executeJavaScript(`[...document.querySelectorAll('.provider')].map((card) => {
+    const el = card.querySelector('.renewal');
+    const text = (name) => el.querySelector(name)?.textContent ?? null;
+    return [card.dataset.id, el && [text('.renewal-when'), text('.renewal-left'), text('.renewal-note'), el.classList.contains('ending')]];
+  })`));
+  assert.deepEqual(await read(), {
+    claude: [`Renews automatically ${await day(20.5)}`, "20d left", null, false],
+    codex: [`Cancelled · ends ${await day(11.5)}`, "11d left", "Renewal needed to keep this plan", true],
+    gemini: null, grok: null,
+  });
+  fs.writeFileSync(path.join(output, "flyout-renewal.png"), (await win.webContents.capturePage()).toPNG());
+  const renewals = { claude: { ends_at: at(6.5), renews: null }, codex: { ends_at: at(-2.5), renews: false },
+    gemini: { ends_at: at(-1), renews: true }, grok: { ends_at: null, renews: null, overdue: true } };
+  win.webContents.send("usage://snapshot", { providers: snapshot.providers.map((p) => ({ ...p, display_name: p.id === "claude" ? hostile : p.display_name, renewal: renewals[p.id] })) });
+  await wait(100);
+  assert.deepEqual(await read(), {
+    claude: [`Billing period ends ${await day(6.5)}`, "6d left", null, false],
+    codex: [`Cancelled · ended ${await day(-2.5)}`, null, "Renew to use this plan again", true],
+    gemini: null,
+    grok: ["Payment overdue", null, "Pay to keep this plan", true],
+  });
+  const title = await win.webContents.executeJavaScript(`document.querySelector('.provider[data-id="claude"] .renewal').title`);
+  assert.ok(title.includes(`${hostile} doesn't report whether the plan renews.`), title);
+  assert.equal(await win.webContents.executeJavaScript(`!!window.injected || !!document.querySelector('.provider img')`), false, "a name stays text");
+  // On a short screen the ordinary line gives way; a cancelled or unpaid plan keeps its line.
+  assert.deepEqual(await win.webContents.executeJavaScript(`(() => {
+    const root = document.getElementById('root');
+    root.classList.add('fit-dense-2');
+    const visible = [...document.querySelectorAll('.renewal')].map((el) => getComputedStyle(el).display !== 'none');
+    root.classList.remove('fit-dense-2');
+    return visible;
+  })()`), [false, true, true]);
+  win.webContents.send("usage://snapshot", snapshot);
+  await wait(100);
+}
 
 async function check(file) {
   // The panel is as tall as the work area; a short window would compact it and hide the account menus.
@@ -165,6 +207,7 @@ async function check(file) {
         assert.match(when, /^Expires \S+ \d+$/);
         assert.match(title, /expires .+ · granted /);
       }
+      await checkRenewals(win);
       await win.webContents.executeJavaScript(`document.querySelector('.provider').focus()`);
       win.webContents.send("usage://snapshot", snapshot);
       await new Promise((resolve) => setTimeout(resolve, 100));

@@ -2,14 +2,18 @@ const path = require("path");
 const fs = require("fs");
 const { cursorAuth, cursorStateDb, grokAuth, cliOnPath, fileExists } = require("../paths");
 const { readValue } = require("../cursor-local");
-const { windowOf, emptyProvider } = require("../models");
-const { postJson } = require("../http");
+const { windowOf, emptyProvider, renewalOf } = require("../models");
+const { getJson, postJson } = require("../http");
 const { jwtExpMs, jwtClaims } = require("../jwt");
 const { sharedWeekly } = require("../subscription");
+const { renewalReader } = require("../plan-renewal");
 
 const DISPLAY = "Cursor";
 const PLAN_URL = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo";
 const USAGE_URL = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
+// Says whether the plan is active, set to be cancelled or unpaid; GetPlanInfo has only the date.
+const PROFILE_URL = "https://api2.cursor.sh/auth/full_stripe_profile";
+const renewals = renewalReader();
 
 function readJson(file) {
   try {
@@ -94,6 +98,34 @@ function planName(json) {
   return text ? text.slice(0, 40) : null;
 }
 
+function dateOf(value) {
+  const t = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(t) && !/^\d+$/.test(value) ? new Date(t).toISOString() : resetsAt(value);
+}
+
+// The date is the plan's billing cycle. It is the renewal day only when Cursor bills the plan
+// itself and by the month: a plan merged with xAI is billed there and can be cancelled there, and a
+// yearly plan renews on another day, so for those only the end of the period is known.
+function mapRenewal(plan, profile) {
+  if (!plan || !plan.planInfo) return null;
+  const merged = !!plan.isMerged;
+  if (!merged && /^(free|hobby)$/i.test(planName(plan) || "")) return null;
+  const endsAt = resetsAt(plan.planInfo.billingCycleEnd);
+  const status = profile && profile.subscriptionStatus;
+  const overdue = !!profile && (profile.lastPaymentFailed === true || /^(past_due|unpaid)$/i.test(String(status || "")));
+  const cancels = profile && profile.pendingCancellationDate ? dateOf(profile.pendingCancellationDate) || endsAt : null;
+  if (cancels) return renewalOf({ endsAt: cancels, renews: false, overdue });
+  const renews = !merged && !!profile && profile.pendingCancellationDate === null && status === "active" && profile.isYearlyPlan !== true;
+  return renewalOf({ endsAt, renews: renews ? true : null, overdue });
+}
+
+async function loadRenewal(token, plan) {
+  if (!plan || !plan.planInfo) return undefined;
+  if (!mapRenewal(plan, null)) return null;
+  const res = await getJson(PROFILE_URL, headers(token));
+  return res.status === 200 && res.json && typeof res.json === "object" ? mapRenewal(plan, res.json) : undefined;
+}
+
 // A Cursor account merged with xAI (Grok Build 2.0) has a weekly included-usage pool.
 function periodKind(plan) {
   return /WEEKLY/i.test(String((plan && plan.planInfo && plan.planInfo.includedUsagePeriod) || "")) ? "weekly" : "monthly";
@@ -173,7 +205,11 @@ async function readDashboard(token) {
   if (usageRes.status !== 200 || !usageRes.json) {
     return failed("fetch_failed", { message: `HTTP ${usageRes.status}` });
   }
-  return provider(planRes.status === 200 ? planRes.json : null, usageRes.json);
+  const plan = planRes.status === 200 ? planRes.json : null;
+  const result = provider(plan, usageRes.json);
+  const renewal = await renewals.read((jwtClaims(token) || {}).sub || token, () => loadRenewal(token, plan)) || mapRenewal(plan, null);
+  if (renewal) result.renewal = renewal;
+  return result;
 }
 
 // The current access token for a phone that reads usage directly.

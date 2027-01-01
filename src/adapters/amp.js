@@ -2,7 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const paths = require("../paths");
 const accounts = require("../accounts");
-const { windowOf, emptyProvider } = require("../models");
+const { windowOf, emptyProvider, renewalOf } = require("../models");
 const { postJson } = require("../http");
 
 const DISPLAY = "Amp";
@@ -109,11 +109,13 @@ function parseDisplayText(text, now = Date.now()) {
     } else if ((m = new RegExp(`^Amp\\s+(.+?)\\s+Tier:\\s*agent usage\\s*\\$${NUM}\\s*of\\s*\\$${NUM}\\s*remaining`, "i").exec(line))) {
       const period = /period\s+(.+?)\s+to\s+(.+?)(?:\s+·|$)/i.exec(line);
       out.plan = m[1];
-      out.windows.push(windowOf({ kind: "monthly", label: "Usage", usedPct: spentPct(m[2], m[3]),
-        resetsAt: (period && periodEnd(period[2])) || inDays(now, days) }));
+      const resetsAt = (period && periodEnd(period[2])) || inDays(now, days);
+      out.renewal = renewalOf({ endsAt: resetsAt });
+      out.windows.push(windowOf({ kind: "monthly", label: "Usage", usedPct: spentPct(m[2], m[3]), resetsAt }));
     } else if ((m = new RegExp(`^(?:Amp\\s+(.+?)\\s+Subscription|Subscription\\s+(.+?)):\\s*${NUM}%\\s*other usage and\\s*${NUM}%\\s*orb usage remaining`, "i").exec(line))) {
       const resetsAt = inDays(now, days);
       out.plan = m[1] || m[2];
+      out.renewal = renewalOf({ endsAt: resetsAt });
       out.windows.push(windowOf({ kind: "monthly", label: "Usage", usedPct: 100 - money(m[3]), resetsAt }));
       out.windows.push(windowOf({ kind: "monthly", label: "Orbs", usedPct: 100 - money(m[4]), resetsAt }));
     } else if ((m = new RegExp(`^Individual credits:\\s*\\$${NUM}\\s*remaining`, "i").exec(line))) {
@@ -137,6 +139,7 @@ function provider(text) {
     status: parsed.windows.length ? { state: "ok" } : { state: "ok", hint: "No metered limits" },
     plan: parsed.plan ? String(parsed.plan).slice(0, 40) : null,
     windows: parsed.windows,
+    ...(parsed.renewal ? { renewal: parsed.renewal } : {}),
     fetched_at: new Date().toISOString(),
     source: "api",
   };

@@ -2,6 +2,15 @@
 
 ## Objective
 
+## Release 1.26.0 — 2027-01-01
+
+- A provider can carry `renewal: { ends_at, renews, overdue? }` (`renewalOf` in `src/models.js`). `renews` is null when the provider gives a date without saying what happens then. Never infer a date or a cancellation. `renewalNote` in `src/ui/format.js` holds the wording.
+- `src/plan-renewal.js` keeps one answer per account apart from the usage polls: read hourly, every 10 minutes when the plan is cancelled, past its date or unreadable, and again after **Refresh now**. The first read is waited for at most 2.5 seconds. A failed read keeps the last answer.
+- Codex: `backend-api/subscriptions?account_id=` (`active_until`, `will_renew`, `is_delinquent`). Do not use `chatgpt_subscription_active_until` from the saved id token: it dates from `chatgpt_subscription_last_checked` and can name a day that has passed on a plan that still runs.
+- Cursor: `GetPlanInfo` has `billingCycleEnd`, and `auth/full_stripe_profile` has `pendingCancellationDate`, `subscriptionStatus`, `lastPaymentFailed` and `isYearlyPlan`. A merged plan is billed by xAI, so its renewal stays unknown.
+- Claude's `api/oauth/profile` returns only `subscription_status` and the creation date, so nothing is shown. Gemini and Copilot return no date either.
+- The Codex and Cursor field names come from live responses. Cursor's planned cancellation, overdue payments, and the Windsurf and Amp dates are covered by synthetic tests only. The phone does not receive `renewal`.
+
 ## Release 1.25.0 — 2026-12-29
 
 - The provider registry drives Insights. `src/provider-history.js` records changes at startup and in Settings. The first state controls imports before tracking started. New timestamps use inclusive start and exclusive stop. Before disabling, save a snapshot in the report worker for rolling queries without access to the disabled tool.
