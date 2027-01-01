@@ -10,6 +10,7 @@
 - Cursor: `GetPlanInfo` has `billingCycleEnd`, and `auth/full_stripe_profile` has `pendingCancellationDate`, `subscriptionStatus`, `lastPaymentFailed` and `isYearlyPlan`. A merged plan is billed by xAI, so its renewal stays unknown.
 - Claude's `api/oauth/profile` returns only `subscription_status` and the creation date, so nothing is shown. Gemini and Copilot return no date either.
 - The Codex and Cursor field names come from live responses. Cursor's planned cancellation, overdue payments, and the Windsurf and Amp dates are covered by synthetic tests only. The phone does not receive `renewal`.
+- Released as `v1.26.0` (Checks run 53125812550, Release run 53126579286, 18 assets, checksums and all three update feeds verified). `js-yaml` went to 4.3.3 because GHSA-2xrw-5p2q-h55j failed the audit step. Two jobs needed `gh run rerun <id> --failed`: the Android tests when Robolectric could not download its SDK jar, and the upload, whose dropped connection left an unpublished draft that the second attempt completed.
 
 ## Release 1.25.0 — 2026-12-29
 
